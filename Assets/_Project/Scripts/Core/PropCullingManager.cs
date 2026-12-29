@@ -33,6 +33,10 @@ namespace GameTycoon.Core
 
         readonly List<Renderer> _renderers = new List<Renderer>();
         readonly List<Vector3> _centers = new List<Vector3>();
+        // Master2 E: bounds per renderer, jarak dihitung ke
+        // titik terdekat AABB (mesh combine besar tidak
+        // hilang hanya karena pusatnya jauh).
+        readonly List<Bounds> _bounds = new List<Bounds>();
         readonly List<bool> _shown = new List<bool>();
         MobileIsometricCamera _iso;
         UnityEngine.Camera _cam;
@@ -53,6 +57,7 @@ namespace GameTycoon.Core
             _initDone = true;
             _renderers.Clear();
             _centers.Clear();
+            _bounds.Clear();
             _shown.Clear();
             if (cullRoots != null)
                 foreach (Transform root in cullRoots)
@@ -63,6 +68,7 @@ namespace GameTycoon.Core
                         if (r.GetComponent<TextMesh>() != null) continue;
                         _renderers.Add(r);
                         _centers.Add(r.bounds.center);
+                        _bounds.Add(r.bounds);
                         _shown.Add(r.enabled);
                     }
                 }
@@ -116,6 +122,7 @@ namespace GameTycoon.Core
                 if (_renderers.Contains(r)) continue;
                 _renderers.Add(r);
                 _centers.Add(r.bounds.center);
+                _bounds.Add(r.bounds);
                 _shown.Add(r.enabled);
                 added++;
             }
@@ -161,12 +168,18 @@ namespace GameTycoon.Core
             {
                 Renderer r = _renderers[i];
                 if (r == null) continue;
-                Vector3 d = _centers[i] - focus;
-                d.y = 0f;
+                // Jarak fokus ke titik terdekat bounds (XZ).
+                Bounds b = i < _bounds.Count ? _bounds[i]
+                    : new Bounds(_centers[i], Vector3.zero);
+                float dx = Mathf.Max(0f,
+                    Mathf.Abs(focus.x - b.center.x) - b.extents.x);
+                float dz = Mathf.Max(0f,
+                    Mathf.Abs(focus.z - b.center.z) - b.extents.z);
+                float distSq = dx * dx + dz * dz;
                 // Hysteresis: prop tampil bertahan sampai 1,08x radius,
                 // prop tersembunyi baru muncul di dalam 0,96x radius.
                 float limit = radius * (_shown[i] ? 1.08f : 0.96f);
-                bool show = d.sqrMagnitude <= limit * limit;
+                bool show = distSq <= limit * limit;
                 _shown[i] = show;
                 if (r.enabled != show) r.enabled = show;
                 if (show) visible++;

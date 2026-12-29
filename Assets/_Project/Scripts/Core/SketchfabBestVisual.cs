@@ -37,6 +37,44 @@ namespace GameTycoon.Core
 
         static readonly Dictionary<string, Material> s_mutedMats =
             new Dictionary<string, Material>();
+        static readonly Dictionary<int, Texture2D> s_mutedTex =
+            new Dictionary<int, Texture2D>();
+
+        /// <summary>Master2 D6: clone tekstur _BaseMap dengan
+        /// oranye jenuh ter-bake diredam (desaturasi piksel
+        /// oranye/merah bata), cache per tekstur sumber, aset
+        /// asli tidak diubah. Tekstur tak terbaca -> null,
+        /// pemanggil jatuh ke tint _BaseColor biru-abu.</summary>
+        static Texture2D MutedTexture(Texture tex)
+        {
+            var src = tex as Texture2D;
+            if (src == null || !src.isReadable) return null;
+            if (s_mutedTex.TryGetValue(src.GetInstanceID(),
+                    out var cached)) return cached;
+            var px = src.GetPixels();
+            for (int i = 0; i < px.Length; i++)
+            {
+                Color c = px[i];
+                float mx = Mathf.Max(c.r, Mathf.Max(c.g, c.b));
+                float mn = Mathf.Min(c.r, Mathf.Min(c.g, c.b));
+                // Piksel oranye/bata: R dominan, saturasi tinggi.
+                if (c.r > 0.38f && c.r > c.g * 1.18f &&
+                    c.r > c.b * 1.45f && mx - mn > 0.16f)
+                {
+                    float grey = (c.r + c.g + c.b) / 3f;
+                    c = Color.Lerp(c, new Color(grey * 0.94f,
+                        grey * 0.92f, grey * 0.90f, c.a), 0.55f);
+                    px[i] = c;
+                }
+            }
+            var clone = new Texture2D(src.width, src.height,
+                TextureFormat.RGBA32, true)
+            { name = src.name + "_MutedM2" };
+            clone.SetPixels(px);
+            clone.Apply(true, true);
+            s_mutedTex[src.GetInstanceID()] = clone;
+            return clone;
+        }
 
         bool _applied;
         static bool s_applied;
@@ -106,7 +144,7 @@ namespace GameTycoon.Core
         /// _Smoothness 0.12. Prefab italian/house_oil tanpa
         /// nama atap khusus -> tint lembut (0.84,0.81,0.78),
         /// _Smoothness 0.14. Sisanya: redam oranye jenuh lama.</summary>
-        static void MuteRoofColors(GameObject go, string res = "")
+        public static void MuteRoofColors(GameObject go, string res = "")
         {
             if (go == null) return;
             bool softTint = res == "italian" || res == "house_oil";
@@ -130,14 +168,14 @@ namespace GameTycoon.Core
                     string key; Color target; float smooth;
                     if (isRoof)
                     {
-                        key = "P14Roof_" + m.name;
-                        target = new Color(0.68f, 0.61f, 0.57f, 1f);
+                        key = "M2Roof_" + m.name;
+                        target = new Color(0.60f, 0.62f, 0.66f, 1f);
                         smooth = 0.12f;
                     }
                     else if (softTint)
                     {
-                        key = "P14Soft_" + m.name;
-                        target = new Color(0.84f, 0.81f, 0.78f, bc.a);
+                        key = "M2Soft_" + m.name;
+                        target = new Color(0.72f, 0.74f, 0.78f, bc.a);
                         smooth = 0.14f;
                     }
                     else
@@ -162,6 +200,14 @@ namespace GameTycoon.Core
                     {
                         clone = new Material(m) { name = key };
                         clone.SetColor("_BaseColor", target);
+                        if ((softTint || isRoof) &&
+                            clone.HasProperty("_BaseMap"))
+                        {
+                            var muted = MutedTexture(
+                                clone.GetTexture("_BaseMap"));
+                            if (muted != null)
+                                clone.SetTexture("_BaseMap", muted);
+                        }
                         if (clone.HasProperty("_Smoothness"))
                             clone.SetFloat("_Smoothness", smooth);
                         clone.enableInstancing = true;
@@ -327,7 +373,7 @@ namespace GameTycoon.Core
         // QA rumah detail: kaca industrial opak gelap
         // kebiruan doff (tidak tembus pandang/bolong),
         // atap slab abu polos -> beton bertekstur.
-        void FixIndustrial(GameObject go)
+        public static void FixIndustrial(GameObject go)
         {
             if (go == null) return;
             var beton = HdMat("Mat_Beton");
@@ -453,7 +499,10 @@ namespace GameTycoon.Core
 
         public void Apply()
         {
-            if (_applied || s_applied) return;
+            if (_applied) return;
+            if (s_applied &&
+                GameObject.Find("SketchfabBestProps") != null)
+                return;
             _applied = true; s_applied = true;
             var root = new GameObject("SketchfabBestProps");
             root.transform.SetParent(transform, false);
@@ -479,116 +528,13 @@ namespace GameTycoon.Core
                 }
             }
 
-            // Kota region: Casas (kampung Spanyol) + Colonial
-            // di sudut NE zona yang kosong, jauh dari plaza/
-            // gereja/pasar kota lama di SE (dulu menimpa dan
-            // terlihat clutter gelap). Skala Casas dinaikkan
-            // agar rumah terbaca, bukan miniatur.
-            // Old Mexican Facade ditolak QA: dinding tipis,
-            // belakang bolong/tidak terlihat dari kamera.
-            string[] detailRot = { "house_oil", "italian",
-                "san_vicente", "industrial", "house_oil" };
-            for (int i = 0; i < Centers.Length; i++)
-            {
-                float baseX = Centers[i].x + Halves[i].x - 58f;
-                float baseZ = Centers[i].y + Halves[i].y - 58f;
-                // Rumah detail 24-67k tris: 1 per region
-                // bergilir (culling jarak), Valle Inicial (i=4)
-                // etalase kelimanya. Casas 577 tris digeser
-                // jauh ke sudut, bukan andalan close-up.
-                // QA: cluster kota rapat di atas plaza tanah
-                // bersama (bukan tersebar di rumput kosong),
-                // Casas mini clutter dihapus dari close-up.
-                if (i == 4)
-                {
-                    Plaza(baseX - 2f, baseZ + 16f, 116f, 84f,
-                          "SF_PlazaValle");
-                    Spawn(cull.transform, "house_oil",
-                          "SF_DetailOil", baseX - 30f, baseZ - 2f,
-                          180f, 1f);
-                    Spawn(cull.transform, "italian",
-                          "SF_DetailItalian", baseX + 26f,
-                          baseZ - 2f, 180f, 1f);
-                    var ch = Spawn(cull.transform, "san_vicente",
-                          "SF_DetailGereja", baseX - 28f,
-                          baseZ + 34f, 180f, 1f);
-                    if (ch != null) ch.transform.position += Vector3.down * 0.72f;
-                    var ind = Spawn(cull.transform, "industrial",
-                          "SF_DetailIndustrial", baseX + 18f,
-                          baseZ + 34f, 270f, 1f);
-                    FixIndustrial(ind);
-                    ClearTrees(baseX - 2f, baseZ + 16f, 68f);
-                }
-                else
-                {
-                    Plaza(baseX - 16f, baseZ, 92f, 62f,
-                          "SF_Plaza_" + i);
-                    var det = Spawn(cull.transform,
-                          detailRot[i % detailRot.Length],
-                          "SF_Detail_" + i, baseX, baseZ,
-                          detailRot[i % detailRot.Length] ==
-                              "industrial" ? 270f :
-                              180f + (i % 3) * 20f, 1f);
-                    if (detailRot[i % detailRot.Length] ==
-                        "industrial") FixIndustrial(det);
-                    if (detailRot[i % detailRot.Length] ==
-                        "san_vicente")
-                    {
-                        if (det != null) det.transform.position += Vector3.down * 0.72f;
-                    }
-                    ClearTrees(baseX - 16f, baseZ, 54f);
-                }
-                var col = i == 4 ? null :
-                    Spawn(cull.transform, "colonial",
-                      "SF_Colonial_" + i,
-                      baseX - 40f, baseZ - 6f,
-                      180f + (i % 3) * 24f, 1.0f);
-                if (col != null)
-                    foreach (var r in col
-                        .GetComponentsInChildren<Renderer>(true))
-                        if (r.gameObject.name.Contains("chao") ||
-                            (r.sharedMaterial != null &&
-                             r.sharedMaterial.name.Contains("chao")) ||
-                            (r.bounds.size.x *
-                                 r.bounds.size.z > 70f &&
-                             r.bounds.size.y < 0.6f))
-                            KillRenderer(r);
-                // Cluster kaktus terjamin dekat rumah agar
-                // detail terbaca dari kamera isometrik.
-                if (i == 0 || i == 1 || i == 2 || i == 6)
-                {
-                    if (ClearCactus(baseX - 52f, baseZ + 34f))
-                        Spawn(cull.transform, "cactus_pack",
-                              "SF_KaktusRumah_" + i + "_a",
-                              baseX - 52f, baseZ + 34f, 40f, 1.15f);
-                    if (ClearCactus(baseX + 48f, baseZ - 22f))
-                        Spawn(cull.transform, "cactus_pack",
-                              "SF_KaktusRumah_" + i + "_b",
-                              baseX + 48f, baseZ - 22f, 160f, 1.0f);
-                }
-                if (i % 2 == 0)
-                {
-                    var ven = Spawn(cull.transform, "venezuelan",
-                          "SF_Venezuelan_" + i,
-                          Centers[i].x - Halves[i].x + 34f,
-                          Centers[i].y - Halves[i].y + 40f,
-                          0f, 0.9f);
-                    // Slab tanah/aspal bawaan model dihancurkan
-                    // renderer-nya (kotak hitam burik di foto QA,
-                    // culling menghidupkan enabled=false).
-                    if (ven != null)
-                        foreach (var r in ven
-                            .GetComponentsInChildren<Renderer>(true))
-                            if (r.gameObject.name.StartsWith("acera") ||
-                                r.gameObject.name.StartsWith("asfalto") ||
-                                r.gameObject.name.StartsWith("limites"))
-                                KillRenderer(r);
-                }
-            }
-
+            // Master2: cluster kota lama (detail/colonial/
+            // venezuelan/plaza tanah) DIMATIKAN total; kota
+            // padat 35-60 bangunan dibangun MasterOverhaulVisual
+            // (combine per material), tidak dobel bertumpuk.
             // Kaktus detail: cluster di region gurun utara/
             // Sierra + tepi Costa, jauh dari pusat zona.
-            int[] desert = { 0, 1, 2, 6, 3 };
+            int[] desert = { 0, 1, 2, 6 };
             foreach (int i in desert)
             {
                 for (int k = 0; k < 7; k++)
@@ -613,22 +559,8 @@ namespace GameTycoon.Core
                 }
             }
 
-            // Kendaraan detail parkir di dekat kampung Casas
-            // NE (visual-only).
-            string[] vehs = { "veh_pickup", "veh_suv",
-                "veh_police", "veh_fire", "veh_truck" };
-            for (int i = 0; i < Centers.Length; i++)
-            {
-                float bx = Centers[i].x + Halves[i].x - 58f;
-                float bz = Centers[i].y + Halves[i].y - 58f;
-                Spawn(cull.transform, vehs[i % vehs.Length],
-                      "SF_Kendaraan_" + i,
-                      bx - 30f, bz - 34f, 35f + i * 27f, 1f);
-                Spawn(cull.transform, vehs[(i + 2) % vehs.Length],
-                      "SF_KendaraanB_" + i,
-                      bx + 2f, bz - 36f, -55f + i * 31f, 1f);
-            }
-
+            // Master2: kendaraan parkir kota oleh
+            // MasterOverhaulVisual (di dalam cluster).
             CleanPasar();
             var culling = FindFirstObjectByType<PropCullingManager>();
             if (culling != null) culling.RegisterRoot(cull.transform);

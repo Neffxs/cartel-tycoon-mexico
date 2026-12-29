@@ -45,12 +45,12 @@ namespace GameTycoon.Core
                 string n = t.name;
                 string res = null;
                 if (n == "SuvRival") res = "HD/suv_luxury";
-                else if (n.StartsWith("MarkasRival_")) res = "HD/hacienda";
+                // Master2: markas rival = kompleks MasterOverhaulVisual, bukan HD/hacienda.
                 else if (n.StartsWith("MobilPatroli")) res = "HD/police_car";
                 else if (n == "DroneKargoTahap54") res = "HD/drone";
                 else if (n == "KapalSelamTahap54") res = "HD/submarine";
                 else if (n.StartsWith("AsetMewah_")) res = "HD/hotel";
-                else if (n == "BancoDarurat") res = "HD/villa";
+                // Master2: HD/villa tidak dipakai lagi.
                 if (res == null) continue;
                 if (t.Find("ModelHD_Runtime") != null) continue;
                 var prefab = Resources.Load<GameObject>(res);
