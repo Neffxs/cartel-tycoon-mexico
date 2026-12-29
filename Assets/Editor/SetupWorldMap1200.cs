@@ -78,13 +78,24 @@ public static class SetupWorldMap1200
         return t * t * (3f - 2f * t);
     }
 
+    // Patch15 TAHAP 2: rumus IDENTIK dengan
+    // ContinuousMapMexico.HeightAt (runtime). Dune besar
+    // Perlin 0,006x22 + 0,025x5 (terpusat -0,5 seperti
+    // helper lama), rim tepi Smooth(470,600)x35, canyon
+    // -5exp(-d2/200)+3exp(-(d-24)2/260), sungai
+    // Lerp(-4,5,h,Smooth(10,30,d)), highway
+    // h*=Smooth(9,27,dHwy), laut barat
+    // Lerp(-4,h,Smooth(-600,-558,x)), zona bangun h=0
+    // mutlak. Rise Smooth(6,90,dOut) + basis 2,5
+    // dipertahankan dari helper lama agar tepi zona
+    // bangun tidak jadi tebing vertikal.
     public static float HeightAt(float x, float z)
     {
         float dOut = DistOutsideZones(x, z);
         float rise = Smooth(6f, 90f, dOut); // landai: zona datar lebih lega
-        float dunes = (Mathf.PerlinNoise(x * 0.008f + 13f, z * 0.008f + 7f) - 0.5f) * 5f
-                    + (Mathf.PerlinNoise(x * 0.033f + 3f, z * 0.033f + 9f) - 0.5f) * 1.4f;
-        float rim = Smooth(495f, 600f, Mathf.Max(Mathf.Abs(x), Mathf.Abs(z))) * 10f;
+        float dunes = (Mathf.PerlinNoise(x * 0.006f + 13f, z * 0.006f + 7f) - 0.5f) * 22f
+                    + (Mathf.PerlinNoise(x * 0.025f + 3f, z * 0.025f + 9f) - 0.5f) * 5f;
+        float rim = Smooth(470f, 600f, Mathf.Max(Mathf.Abs(x), Mathf.Abs(z))) * 35f;
         float h = (dunes + rim + 2.5f) * rise;
         // Canyon vertikal di pemisah antar-region (saluran dalam + bahu batu).
         foreach (float cx in new[] { -300f, 300f, -195f, 195f })
@@ -92,16 +103,15 @@ public static class SetupWorldMap1200
             float d = Mathf.Abs(x - cx - Mathf.Sin(z * 0.0067f + cx) * 9f);
             if (dOut > 1f)
             {
-                // Canyon diperdangkal (Fase A: kurangi tebing tengah).
-                h -= 2.2f * Mathf.Exp(-(d * d) / 200f);
-                h += 1.5f * Mathf.Exp(-Mathf.Pow(d - 24f, 2f) / 260f);
+                h -= 5f * Mathf.Exp(-(d * d) / 200f);
+                h += 3f * Mathf.Exp(-Mathf.Pow(d - 24f, 2f) / 260f);
             }
         }
         // Saluran sungai utara & selatan.
         foreach (float rz in new[] { RiverNorthZ(x), RiverSouthZ(x) })
         {
             float d = Mathf.Abs(z - rz);
-            h = Mathf.Lerp(-3.2f, h, Smooth(10f, 30f, d));
+            h = Mathf.Lerp(-4.5f, h, Smooth(10f, 30f, d));
         }
         // Koridor highway diratakan.
         float dHwy = Mathf.Min(Mathf.Abs(x - HighwayNsX(z)),
@@ -109,7 +119,7 @@ public static class SetupWorldMap1200
                                Mathf.Abs(z - HighwayEwSouthZ(x))));
         h *= Smooth(9f, 27f, dHwy);
         // Pantai barat turun ke laut.
-        h = Mathf.Lerp(-3.5f, h, Smooth(-600f, -558f, x));
+        h = Mathf.Lerp(-4f, h, Smooth(-600f, -558f, x));
         if (dOut <= 0.01f) h = 0f; // zona bangun datar mutlak
         return h;
     }
@@ -143,6 +153,10 @@ public static class SetupWorldMap1200
         SaveMeshAsset(terrainMesh, EnvDir + "/TerrainPeta1200.asset");
         Material terrainMat = MakeMaterial("Peta1200_Terrain", PaintTerrainTexture(),
                                            Color.white, Vector2.one);
+        // Patch15 TAHAP 2: bump terrain 1,2 (runtime final
+        // di BiomeMexico.PaintTerrain/ContinuousMapMexico).
+        if (terrainMat.HasProperty("_BumpScale"))
+            terrainMat.SetFloat("_BumpScale", 1.2f);
         var ground = GameObject.Find("Ground");
         if (ground == null) { Debug.LogError("PETA1200_GAGAL Ground hilang"); return; }
         ground.transform.position = Vector3.zero;
@@ -151,7 +165,11 @@ public static class SetupWorldMap1200
         ground.GetComponent<MeshFilter>().sharedMesh = terrainMesh;
         ground.GetComponent<Renderer>().sharedMaterial = terrainMat;
         var groundCol = ground.GetComponent<MeshCollider>();
-        if (groundCol != null) groundCol.sharedMesh = terrainMesh;
+        if (groundCol != null)
+        {
+            groundCol.sharedMesh = null; // paksa rebuild collider
+            groundCol.sharedMesh = terrainMesh;
+        }
         var oldSurface = ground.GetComponent<NavMeshSurface>();
         if (oldSurface != null) Object.DestroyImmediate(oldSurface);
 
@@ -772,6 +790,12 @@ public static class SetupWorldMap1200
 
     static Mesh BuildTerrainMesh()
     {
+        // Patch15 TAHAP 2: seg 240 = 241x241 vertex
+        // (syarat min 200x200 terpenuhi), RecalculateNormals
+        // di bawah, MeshCollider diperbarui di Run().
+        // Runtime TIDAK menjalankan setup ini (scene tidak
+        // disimpan ulang): mesh yang sama dibangun runtime
+        // oleh ContinuousMapMexico/Prompt12VisualFinal.
         const int seg = 240;
         const float size = 1200f;
         var verts = new Vector3[(seg + 1) * (seg + 1)];

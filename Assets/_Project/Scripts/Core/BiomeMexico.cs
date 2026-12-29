@@ -266,9 +266,25 @@ namespace GameTycoon.Core
             mat.SetTextureScale("_BaseMap", Vector2.one);
             mat.SetTextureOffset("_BaseMap", Vector2.zero);
             // Detail PBR halus dari normal map HD yang sudah ada.
+            // Patch15 TAHAP 2: _BumpScale 1,2 agar kontur/
+            // noise terrain terbaca; blend warna 4 bioma
+            // TerrainColor di atas tidak diubah.
             mat.SetTextureScale("_BumpMap", new Vector2(150f, 150f));
+            if (mat.HasProperty("_BumpScale"))
+                mat.SetFloat("_BumpScale", 1.2f);
+            if (mat.HasProperty("_BumpMap") &&
+                mat.GetTexture("_BumpMap") != null)
+                mat.EnableKeyword("_NORMALMAP");
             mat.SetColor("_BaseColor", Color.white);
             mat.SetFloat("_Smoothness", 0.04f);
+            // Patch15 TAHAP 2: klon Mat_TerrainGround
+            // Metallic=1 + gloss map membuat terrain putih
+            // mengkilap di close-up; tanah harus doff.
+            if (mat.HasProperty("_Metallic"))
+                mat.SetFloat("_Metallic", 0f);
+            if (mat.HasProperty("_MetallicGlossMap"))
+                mat.SetTexture("_MetallicGlossMap", null);
+            mat.DisableKeyword("_METALLICSPECGLOSSMAP");
             mat.enableInstancing = true;
             renderer.sharedMaterial = mat;
             _painted = true;

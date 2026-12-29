@@ -152,6 +152,7 @@ namespace GameTycoon.Core
             new List<GameObject>();
         string _cluster = "Umum";
         float _lodTimer;
+        bool _textOn = true;
         Camera.MobileIsometricCamera _iso;
         RenderTexture _atlas;
         Material _proxyMat;
@@ -164,7 +165,7 @@ namespace GameTycoon.Core
         readonly Dictionary<int, Rect> _tiles =
             new Dictionary<int, Rect>();
         const int AtlasSize = 2048, TileSize = 96,
-                  TileInset = 8, TilesPerRow = 21;
+                  TileInset = 14, TilesPerRow = 21;
         public int ProxyMeshes { get; private set; }
         public long ProxyTris { get; private set; }
         public int AtlasTiles => _tiles.Count;
@@ -341,6 +342,76 @@ namespace GameTycoon.Core
             _cluster == "Port" || _cluster == "Aero" ? 1.15f :
             0.95f;
 
+        // ---- Patch15 TAHAP 2 klasifikasi proxy ----
+        static bool NameHas(string n, params string[] words)
+        {
+            foreach (var w in words)
+                if (n.Contains(w)) return true;
+            return false;
+        }
+
+        static bool IsVegMat(Material mat)
+        {
+            if (mat == null) return false;
+            string n = mat.name.ToLowerInvariant();
+            return NameHas(n, "tajuk", "pinus", "pine",
+                "daun", "leaf", "foliage", "canopy", "palem",
+                "palm", "pohon", "tree", "saguaro", "kaktus",
+                "cactus", "jacaranda");
+        }
+
+        static bool IsPineMat(Material mat)
+        {
+            if (mat == null) return false;
+            string n = mat.name.ToLowerInvariant();
+            return NameHas(n, "pinus", "pine");
+        }
+
+        static bool IsRoofMat(Material mat)
+        {
+            if (mat == null) return false;
+            string n = mat.name.ToLowerInvariant();
+            return NameHas(n, "m2roof", "roof", "atap",
+                "genteng", "tile", "telha", "terra", "teja",
+                "terakota", "terracotta");
+        }
+
+        // Warna solid tile atlas proxy: tajuk hijau bioma /
+        // atap terakota. Tekstur asli tidak digambar agar
+        // zoom-out tidak jadi abu gelap/hitam akibat
+        // tekstur gelap + UV rata-rata + mip bleed.
+        static bool ProxySolidColor(Material mat, out Color c)
+        {
+            c = Color.white;
+            if (mat == null) return false;
+            string n = mat.name.ToLowerInvariant();
+            if (IsRoofMat(mat))
+            {
+                // Basis terakota 0,58/0,32/0,22 (sama
+                // Mat_AtapTerakota kota tepi) + variasi
+                // kecil deterministik per material.
+                int h = Mathf.Abs(mat.name.GetHashCode()) % 5;
+                float v = (h - 2) * 0.018f;
+                c = new Color(0.58f + v, 0.32f + v * 0.6f,
+                              0.22f + v * 0.4f, 1f);
+                return true;
+            }
+            if (!IsVegMat(mat)) return false;
+            if (n.Contains("tajukgelap"))
+                c = new Color(0.13f, 0.34f, 0.15f, 1f);
+            else if (n.Contains("tajukterang"))
+                c = new Color(0.23f, 0.46f, 0.19f, 1f);
+            else if (IsPineMat(mat))
+                c = new Color(0.11f, 0.32f, 0.17f, 1f);
+            else if (NameHas(n, "saguaro", "kaktus", "cactus"))
+                c = new Color(0.22f, 0.42f, 0.25f, 1f);
+            else if (NameHas(n, "palem", "palm"))
+                c = new Color(0.20f, 0.47f, 0.22f, 1f);
+            else
+                c = new Color(0.17f, 0.42f, 0.18f, 1f);
+            return true;
+        }
+
         Rect AtlasTile(Material mat)
         {
             int id = mat.GetInstanceID();
@@ -427,12 +498,17 @@ namespace GameTycoon.Core
                     Mathf.Max(tint.b, Mathf.Min(em.b, 1f)), 1f);
             }
             tint.a = 1f;
+            // Patch15 TAHAP 2: atap/tajuk = tile solid
+            // terakota/hijau bioma (tekstur diabaikan).
+            bool solid = ProxySolidColor(mat, out Color solidC);
+            if (solid) tint = solidC;
             // Material instance per tile (MPB diabaikan
             // SRP Batcher untuk _BaseMap di jalur ini).
             var bm = new Material(_blitMat);
             bm.SetColor("_Color", tint);
             bm.SetTexture("_MainTex",
-                tex != null ? tex : Texture2D.whiteTexture);
+                solid || tex == null
+                    ? Texture2D.whiteTexture : tex);
             _blitMats.Add(bm);
             var mtx = Matrix4x4.TRS(
                 new Vector3(px, pyBottom, 0f),
@@ -478,6 +554,17 @@ namespace GameTycoon.Core
                 _proxy[pkey] = pb;
             }
             Rect tile = AtlasTile(mat);
+            // Patch15 TAHAP 2: vegetasi proxy bukan hasil
+            // decimate (menyusut jadi titik jarang), tapi
+            // blob tajuk/kerucut pinus low-poly per sel
+            // 15 m dari vertex tajuk asli, mesh gabungan
+            // per cluster/chunk, hijau solid atlas.
+            if (IsVegMat(mat))
+            {
+                AddProxyCanopy(pb, mat, mesh, mtx, tile);
+                return;
+            }
+            bool roofMat = IsRoofMat(mat);
             int tileIdx = _tiles.Count; // pembeda sel saja
             // Kunci sel memakai id material agar UV antar
             // material tidak tercampur.
@@ -491,15 +578,74 @@ namespace GameTycoon.Core
             var uvs = mesh.uv;
             Matrix4x4 nrm = mtx.inverse.transpose;
             float cell = ProxyCell();
+            // Patch15 TAHAP 2: atap geometris. Banyak
+            // material atap model tidak bernama roof/atap
+            // dan teksturnya gelap/hitam di atlas.
+            // Segitiga menghadap atas di 28% teratas mesh
+            // bangunan (tinggi >3,5) diwarnai tile solid
+            // terakota, kecuali permukaan tanah/jalan/air.
+            string mnLow = mat.name.ToLowerInvariant();
+            bool groundLike = NameHas(mnLow, "aspal",
+                "asphalt", "jalan", "road", "trotoar",
+                "sidewalk", "plaza", "blok", "runway",
+                "apron", "air", "water", "laut", "sungai",
+                "pool", "kolam", "grass", "rumput", "tanah",
+                "ground", "terrain", "pad", "lantai",
+                "floor", "deck", "jembatan", "bridge",
+                "marka", "beton", "concrete");
+            var roofTop = new bool[verts.Length];
+            Rect roofTile = tile;
+            if (!groundLike && !roofMat && size.y > 3.5f &&
+                Mathf.Max(size.x, size.z) > 3f)
+            {
+                if (_roofProxyMat == null)
+                    _roofProxyMat = Mat(
+                        "Mat_ProxyAtapTerakota",
+                        new Color(0.58f, 0.32f, 0.22f), 0.1f);
+                roofTile = AtlasTile(_roofProxyMat);
+                float topY = mn.y + size.y * 0.72f;
+                for (int sub = 0; sub < mesh.subMeshCount;
+                     sub++)
+                {
+                    var tt = mesh.GetTriangles(sub);
+                    for (int i = 0; i + 2 < tt.Length; i += 3)
+                    {
+                        Vector3 a = mtx.MultiplyPoint3x4(
+                            verts[tt[i]]);
+                        Vector3 b = mtx.MultiplyPoint3x4(
+                            verts[tt[i + 1]]);
+                        Vector3 c2 = mtx.MultiplyPoint3x4(
+                            verts[tt[i + 2]]);
+                        Vector3 fn = Vector3.Cross(
+                            b - a, c2 - a);
+                        if (fn.sqrMagnitude < 0.0001f)
+                            continue;
+                        fn.Normalize();
+                        float cy = (a.y + b.y + c2.y) / 3f;
+                        if (Mathf.Abs(fn.y) > 0.62f &&
+                            cy > topY)
+                        {
+                            roofTop[tt[i]] = true;
+                            roofTop[tt[i + 1]] = true;
+                            roofTop[tt[i + 2]] = true;
+                        }
+                    }
+                }
+            }
             var map = new int[verts.Length];
             for (int i = 0; i < verts.Length; i++)
             {
                 Vector3 w = mtx.MultiplyPoint3x4(verts[i]);
                 var key = (Mathf.FloorToInt(w.x / cell),
                            Mathf.FloorToInt(w.y / cell),
-                           Mathf.FloorToInt(w.z / cell), matKey);
+                           Mathf.FloorToInt(w.z / cell),
+                           matKey * 2 + (roofTop[i] ? 1 : 0));
                 Vector2 uv;
-                if (hasTex && uvs.Length > i)
+                if (roofTop[i])
+                    uv = new Vector2(
+                        roofTile.x + roofTile.width * 0.5f,
+                        roofTile.y + roofTile.height * 0.5f);
+                else if (hasTex && uvs.Length > i)
                 {
                     Vector2 t = Vector2.Scale(uvs[i], uvScale)
                                 + uvOff;
@@ -515,6 +661,12 @@ namespace GameTycoon.Core
                 Vector3 n = norms.Length > i
                     ? nrm.MultiplyVector(norms[i]).normalized
                     : Vector3.up;
+                // Patch15 TAHAP 2: normal atap/permukaan
+                // menghadap atas dipaksa ke atas agar
+                // proxy zoom-out terang terakota, bukan
+                // abu gelap akibat normal rata-rata tepi.
+                if (roofMat || roofTop[i] || n.y > 0.55f)
+                    n = Vector3.up;
                 if (!pb.Map.TryGetValue(key, out int vi))
                 {
                     vi = pb.Cnt.Count;
@@ -547,6 +699,122 @@ namespace GameTycoon.Core
             _ = tileIdx;
         }
 
+        /// Blob tajuk proxy: vertex tajuk dikelompokkan
+        /// sel 15 m; tiap sel berisi cukup vertex jadi
+        /// satu blob oktahedron membulat (pinus: kerucut
+        /// 6 sisi). Radius besar saling tumpang tindih
+        /// agar hutan zoom-out lebat hijau. Gurun
+        /// (bioma 2) radius kecil agar saguaro tidak jadi
+        /// semak raksasa. UV = tengah tile hijau solid.
+        void AddProxyCanopy(ProxyBuilder pb, Material mat,
+                            Mesh mesh, Matrix4x4 mtx, Rect tile)
+        {
+            var verts = mesh.vertices;
+            var cells =
+                new Dictionary<(int, int),
+                    (Vector3 sum, int cnt, float minY,
+                     float maxY, float minX, float maxX,
+                     float minZ, float maxZ)>();
+            for (int i = 0; i < verts.Length; i++)
+            {
+                Vector3 w = mtx.MultiplyPoint3x4(verts[i]);
+                var key = (Mathf.FloorToInt(w.x / 15f),
+                           Mathf.FloorToInt(w.z / 15f));
+                if (!cells.TryGetValue(key, out var c))
+                    c = (Vector3.zero, 0, w.y, w.y,
+                         w.x, w.x, w.z, w.z);
+                c.sum += w; c.cnt++;
+                c.minY = Mathf.Min(c.minY, w.y);
+                c.maxY = Mathf.Max(c.maxY, w.y);
+                c.minX = Mathf.Min(c.minX, w.x);
+                c.maxX = Mathf.Max(c.maxX, w.x);
+                c.minZ = Mathf.Min(c.minZ, w.z);
+                c.maxZ = Mathf.Max(c.maxZ, w.z);
+                cells[key] = c;
+            }
+            bool pine = IsPineMat(mat);
+            Vector2 uv = new Vector2(
+                tile.x + tile.width * 0.5f,
+                tile.y + tile.height * 0.5f);
+            foreach (var c in cells.Values)
+            {
+                if (c.cnt < 2) continue;
+                Vector3 avg = c.sum / c.cnt;
+                float spread = Mathf.Max(c.maxX - c.minX,
+                                         c.maxZ - c.minZ);
+                int biome = BiomeMexico.DominantBiome(
+                    avg.x, avg.z);
+                float radius = Mathf.Clamp(
+                    spread * 0.55f, 4.6f, 8.6f);
+                if (biome == 2)
+                    radius = Mathf.Min(radius, 3.6f);
+                int baseIdx = pb.Cnt.Count;
+                void AddV(Vector3 p, Vector3 n)
+                {
+                    pb.SumP.Add(p);
+                    pb.SumN.Add(n);
+                    pb.SumUv.Add(uv);
+                    pb.Cnt.Add(1);
+                }
+                if (pine)
+                {
+                    float hgt = Mathf.Clamp(
+                        (c.maxY - c.minY) * 0.95f, 8f, 17f);
+                    Vector3 baseC = new Vector3(
+                        avg.x, c.minY + 0.5f, avg.z);
+                    Vector3 apex = new Vector3(
+                        avg.x, c.minY + 0.5f + hgt, avg.z);
+                    AddV(apex, Vector3.up);
+                    for (int k = 0; k < 6; k++)
+                    {
+                        float ang = k / 6f * Mathf.PI * 2f;
+                        Vector3 dir = new Vector3(
+                            Mathf.Cos(ang), 0f, Mathf.Sin(ang));
+                        AddV(baseC + dir * radius,
+                             (dir + Vector3.up * 0.45f)
+                                 .normalized);
+                    }
+                    for (int k = 0; k < 6; k++)
+                    {
+                        int a = baseIdx + 1 + k;
+                        int b = baseIdx + 1 + (k + 1) % 6;
+                        pb.I.Add(baseIdx); pb.I.Add(b);
+                        pb.I.Add(a);
+                    }
+                }
+                else
+                {
+                    float cy = (c.minY + c.maxY) * 0.5f + 0.8f;
+                    float ry = Mathf.Max(radius * 0.72f,
+                        (c.maxY - c.minY) * 0.55f);
+                    Vector3 center = new Vector3(
+                        avg.x, cy, avg.z);
+                    AddV(center + Vector3.up * ry, Vector3.up);
+                    AddV(center - Vector3.up * ry,
+                         Vector3.down);
+                    for (int k = 0; k < 6; k++)
+                    {
+                        float ang = k / 6f * Mathf.PI * 2f +
+                            (avg.x + avg.z) * 0.01f;
+                        Vector3 dir = new Vector3(
+                            Mathf.Cos(ang), 0f, Mathf.Sin(ang));
+                        AddV(center + dir * radius,
+                             (dir + Vector3.up * 0.5f)
+                                 .normalized);
+                    }
+                    for (int k = 0; k < 6; k++)
+                    {
+                        int a = baseIdx + 2 + k;
+                        int b = baseIdx + 2 + (k + 1) % 6;
+                        pb.I.Add(baseIdx); pb.I.Add(a);
+                        pb.I.Add(b);
+                        pb.I.Add(baseIdx + 1); pb.I.Add(b);
+                        pb.I.Add(a);
+                    }
+                }
+            }
+        }
+
         Cluster GetCluster(string name, Vector3 center,
                            float radius)
         {
@@ -577,6 +845,7 @@ namespace GameTycoon.Core
         }
 
         Material _proxyMatCutout;
+        Material _roofProxyMat;
         Material ProxyMat(bool cutout)
         {
             if (cutout && _proxyMatCutout != null)
@@ -681,10 +950,12 @@ namespace GameTycoon.Core
                 go.AddComponent<MeshFilter>().sharedMesh = mesh;
                 var r = go.AddComponent<MeshRenderer>();
                 r.sharedMaterial = ProxyMat(cutout);
-                // Proxy jauh: shadow cast off (detail dekat
-                // yang mengecat bayangan gedung besar).
+                // Proxy jauh: shadow cast+receive off
+                // (Patch15 TAHAP 2: shadow map se-peta
+                // membuat atap proxy hitam zoom-out;
+                // detail dekat tetap berbayangan penuh).
                 r.shadowCastingMode = ShadowCastingMode.Off;
-                r.receiveShadows = true;
+                r.receiveShadows = false;
                 ProxyMeshes++;
                 ProxyTris += pb.I.Count / 3;
                 cl.ProxyRend++;
@@ -718,9 +989,12 @@ namespace GameTycoon.Core
                     new Vector2(focus.x, focus.z),
                     new Vector2(cl.Center.x, cl.Center.z));
                 float limit = cl.Radius + zoom * 0.85f + 60f;
+                // Patch15 TAHAP 2 hysteresis anti-pop:
+                // masuk detail zoom<330 & dist<limit,
+                // keluar baru zoom>395 / dist>limit*1,25.
                 bool detail = cl.DetailOn
-                    ? zoom < 380f && dist < limit * 1.15f
-                    : zoom < 340f && dist < limit;
+                    ? zoom < 395f && dist < limit * 1.25f
+                    : zoom < 330f && dist < limit;
                 if (detail) detailClusters++;
                 if (detail == cl.DetailOn &&
                     cl.DetailRoot.activeSelf == detail) continue;
@@ -728,7 +1002,11 @@ namespace GameTycoon.Core
                 cl.DetailRoot.SetActive(detail);
                 cl.ProxyRoot.SetActive(!detail);
             }
-            bool showText = zoom < 430f;
+            // Hysteresis teks papan: tampil <415,
+            // sembunyi >445.
+            bool showText = _textOn ? zoom < 445f
+                                    : zoom < 415f;
+            _textOn = showText;
             foreach (var go in _farHideTexts)
                 if (go != null && go.activeSelf != showText)
                     go.SetActive(showText);

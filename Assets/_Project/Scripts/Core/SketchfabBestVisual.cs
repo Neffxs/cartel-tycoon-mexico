@@ -169,7 +169,13 @@ namespace GameTycoon.Core
                     if (isRoof)
                     {
                         key = "M2Roof_" + m.name;
-                        target = new Color(0.60f, 0.62f, 0.66f, 1f);
+                        // Patch15 TAHAP 2: atap terakota
+                        // earthy terang (dulu tint abu-biru
+                        // 0,60/0,62/0,66 = atap abu gelap).
+                        // Tint hangat di atas tekstur genteng
+                        // asli; proxy atlas memakai solid
+                        // 0,58/0,32/0,22.
+                        target = new Color(0.84f, 0.56f, 0.42f, 1f);
                         smooth = 0.12f;
                     }
                     else if (softTint)
@@ -200,7 +206,10 @@ namespace GameTycoon.Core
                     {
                         clone = new Material(m) { name = key };
                         clone.SetColor("_BaseColor", target);
-                        if ((softTint || isRoof) &&
+                        // Patch15 TAHAP 2: tekstur atap tidak
+                        // didesaturasi lagi (terakota asli
+                        // dipertahankan); softTint tetap.
+                        if (softTint &&
                             clone.HasProperty("_BaseMap"))
                         {
                             var muted = MutedTexture(

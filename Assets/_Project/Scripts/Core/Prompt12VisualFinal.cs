@@ -330,60 +330,16 @@ namespace GameTycoon.Core
             return baseZ + meander * bridgeFade;
         }
 
-        /// <summary>Tinggi visual Prompt12: kontur halus di atas
-        /// HeightAt lama. Zona bangun tetap datar 0, koridor
-        /// jalan rata, cekungan sungai + pantai landai.</summary>
-        public static float Height12(float x, float z)
-        {
-            float h = ContinuousMapMexico.HeightAt(x, z);
-            float dOut = DistOutsideZones(x, z);
-            float outside = Smooth(4f, 80f, dOut);
-            if (outside > 0.001f)
-            {
-                // Sierra Madre timur: bukit/tebing berlapis.
-                float sierra = Smooth(260f, 540f, x);
-                float ridge = Mathf.PerlinNoise(
-                    x * 0.006f + 31f, z * 0.006f + 8f);
-                float ridge2 = Mathf.PerlinNoise(
-                    x * 0.02f + 4f, z * 0.02f + 19f);
-                h += outside * sierra *
-                     (ridge * 16f + ridge2 * 5f);
-                // Gurun utara: dune landai memanjang.
-                float desert = Smooth(240f, 430f, z);
-                h += outside * desert *
-                     (Mathf.PerlinNoise(x * 0.01f + 7f,
-                                        z * 0.035f + 2f) - 0.4f) * 4f;
-                // Lembah tengah: undulasi sangat lembut.
-                float valley = (1f - sierra) * (1f - desert);
-                h += outside * valley *
-                     (Mathf.PerlinNoise(x * 0.008f + 51f,
-                                        z * 0.008f + 27f) - 0.5f) * 2.2f;
-                // Tepi peta naik sebagai pegunungan latar.
-                float rim = Smooth(500f, 600f,
-                    Mathf.Max(Mathf.Abs(x), Mathf.Abs(z)));
-                h += outside * rim * 9f;
-            }
-            // Koridor jalan raya rata.
-            float dHwy = Mathf.Min(
-                Mathf.Abs(x - ContinuousMapMexico.HighwayNsX(z)),
-                Mathf.Min(
-                    Mathf.Abs(z -
-                        ContinuousMapMexico.HighwayEwNorthZ(x)),
-                    Mathf.Abs(z -
-                        ContinuousMapMexico.HighwayEwSouthZ(x))));
-            h *= Smooth(10f, 34f, dHwy);
-            // Cekungan sungai.
-            float dRiver = Mathf.Min(
-                Mathf.Abs(z - RiverZMeander(true, x)),
-                Mathf.Abs(z - RiverZMeander(false, x)));
-            h = Mathf.Lerp(-4.2f, h, Smooth(10f, 38f, dRiver));
-            // Pantai landai ke laut barat.
-            float coast = BiomeMexico.CoastX(z);
-            h = Mathf.Lerp(-4.2f, h, Smooth(coast - 26f,
-                                             coast + 34f, x));
-            if (dOut <= 0.01f) h = 0f;
-            return h;
-        }
+        /// <summary>Patch15 TAHAP 2: tinggi visual =
+        /// ContinuousMapMexico.HeightAt persis (dune/rim/
+        /// canyon/sungai/highway/laut/zona bangun 0).
+        /// Lapisan ekstra lama (sierra/desert/valley/rim
+        /// di atas HeightAt) dihapus agar tidak dobel
+        /// hitung dengan dune 22 + rim 35 baru dan semua
+        /// prop Prompt12 duduk di mesh terrain yang sama
+        /// dengan hutan/kota ContinuousMapMexico.</summary>
+        public static float Height12(float x, float z) =>
+            ContinuousMapMexico.HeightAt(x, z);
 
         void BuildTerrain()
         {
@@ -392,7 +348,11 @@ namespace GameTycoon.Core
             var mf = ground.GetComponent<MeshFilter>();
             var mr = ground.GetComponent<MeshRenderer>();
             if (mf == null || mr == null) return;
-            const int N = 192;
+            // Patch15 TAHAP 2: seg 240 = 241x241 vertex
+            // (lama 192 seg = 193x193, di bawah syarat
+            // min 200x200), spesifikasi sama dengan
+            // ContinuousMapMexico.RebuildTerrainRuntime.
+            const int N = 240;
             var verts = new Vector3[(N + 1) * (N + 1)];
             var uvs = new Vector2[verts.Length];
             for (int j = 0; j <= N; j++)
@@ -417,7 +377,7 @@ namespace GameTycoon.Core
                 }
             var mesh = new Mesh
             {
-                name = "TerrainPrompt12",
+                name = "TerrainPeta1200_P15T2",
                 indexFormat = IndexFormat.UInt32,
             };
             mesh.vertices = verts;
@@ -425,10 +385,39 @@ namespace GameTycoon.Core
             mesh.triangles = tris;
             mesh.RecalculateNormals();
             mesh.RecalculateBounds();
-            // Hanya visual: MeshCollider lama tetap (gameplay).
             mf.sharedMesh = mesh;
-            var mat = Res("Mat_P12_Terrain");
-            if (mat != null) mr.sharedMaterial = mat;
+            // Patch15 TAHAP 2: MeshCollider diperbarui ke
+            // mesh kontur baru (sebelumnya collider mesh
+            // lama tidak sama dengan mesh visual).
+            var col = ground.GetComponent<MeshCollider>();
+            if (col != null)
+            {
+                col.sharedMesh = null;
+                col.sharedMesh = mesh;
+            }
+            // Material: blend 4 bioma BiomeMexico
+            // (Mat_BiomaMexico, _BumpScale 1,2) dipertahankan
+            // bila sudah ter-cat; sebelum itu pakai klon
+            // splat P12 dengan _NormalScale 1,2 (aset tidak
+            // dimutasi).
+            var cur = mr.sharedMaterial;
+            if (cur == null || cur.name != "Mat_BiomaMexico")
+            {
+                var src = Res("Mat_P12_Terrain");
+                if (src != null)
+                {
+                    if (!_mats.TryGetValue(
+                            "Mat_P12_Terrain_P15T2", out var mat))
+                    {
+                        mat = new Material(src)
+                        { name = "Mat_P12_Terrain_P15T2" };
+                        if (mat.HasProperty("_NormalScale"))
+                            mat.SetFloat("_NormalScale", 1.2f);
+                        _mats["Mat_P12_Terrain_P15T2"] = mat;
+                    }
+                    mr.sharedMaterial = mat;
+                }
+            }
             mr.shadowCastingMode = ShadowCastingMode.Off;
             mr.receiveShadows = true;
             // Apron gurun jauh agar tepi peta menyatu horizon
@@ -1786,10 +1775,34 @@ namespace GameTycoon.Core
             if (ground != null)
             {
                 var mr = ground.GetComponent<MeshRenderer>();
-                var mat = Res("Mat_P12_Terrain");
-                if (mr != null && mat != null &&
-                    mr.sharedMaterial != mat)
-                    mr.sharedMaterial = mat;
+                // Patch15 TAHAP 2: jangan timpa blend
+                // 4 bioma BiomeMexico / klon bump P15T2.
+                // Dulu Enforce memaksa Mat_P12_Terrain tiap
+                // detik sehingga cat bioma tidak pernah
+                // bertahan di PlayMode.
+                if (mr != null &&
+                    (mr.sharedMaterial == null ||
+                     (mr.sharedMaterial.name !=
+                          "Mat_BiomaMexico" &&
+                      mr.sharedMaterial.name !=
+                          "Mat_P12_Terrain_P15T2")))
+                {
+                    var src = Res("Mat_P12_Terrain");
+                    if (src != null)
+                    {
+                        if (!_mats.TryGetValue(
+                                "Mat_P12_Terrain_P15T2",
+                                out var mat))
+                        {
+                            mat = new Material(src)
+                            { name = "Mat_P12_Terrain_P15T2" };
+                            if (mat.HasProperty("_NormalScale"))
+                                mat.SetFloat("_NormalScale", 1.2f);
+                            _mats["Mat_P12_Terrain_P15T2"] = mat;
+                        }
+                        mr.sharedMaterial = mat;
+                    }
+                }
             }
             RestyleTownAndBuildings();
             FarmDetail();

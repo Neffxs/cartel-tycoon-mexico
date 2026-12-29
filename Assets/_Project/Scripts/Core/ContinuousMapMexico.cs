@@ -170,19 +170,28 @@ namespace GameTycoon.Core
             return false;
         }
 
-        /// <summary>Tinggi terrain peta 1200 (replika rumus
-        /// SetupWorldMap1200.HeightAt, tanpa raycast).</summary>
+        /// <summary>Patch15 TAHAP 2: tinggi terrain peta
+        /// 1200, rumus IDENTIK SetupWorldMap1200.HeightAt
+        /// (tanpa raycast). Dune Perlin 0,006x22 +
+        /// 0,025x5 terpusat -0,5, rim Smooth(470,600)x35,
+        /// canyon -5exp(-d2/200)+3exp(-(d-24)2/260),
+        /// sungai Lerp(-4,5,h,Smooth(10,30,d)), highway
+        /// h*=Smooth(9,27,dHwy), laut barat
+        /// Lerp(-4,h,Smooth(-600,-558,x)), zona bangun
+        /// h=0 mutlak. Rise Smooth(6,90,dOut)+basis 2,5
+        /// dipertahankan agar tepi zona tidak bertebing
+        /// vertikal.</summary>
         public static float HeightAt(float x, float z)
         {
             float dOut = DistOutsideZones(x, z);
             float rise = Smooth(6f, 90f, dOut);
             float dunes =
-                (Mathf.PerlinNoise(x * 0.008f + 13f, z * 0.008f + 7f)
-                 - 0.5f) * 5f +
-                (Mathf.PerlinNoise(x * 0.033f + 3f, z * 0.033f + 9f)
-                 - 0.5f) * 1.4f;
-            float rim = Smooth(495f, 600f,
-                Mathf.Max(Mathf.Abs(x), Mathf.Abs(z))) * 10f;
+                (Mathf.PerlinNoise(x * 0.006f + 13f, z * 0.006f + 7f)
+                 - 0.5f) * 22f +
+                (Mathf.PerlinNoise(x * 0.025f + 3f, z * 0.025f + 9f)
+                 - 0.5f) * 5f;
+            float rim = Smooth(470f, 600f,
+                Mathf.Max(Mathf.Abs(x), Mathf.Abs(z))) * 35f;
             float h = (dunes + rim + 2.5f) * rise;
             foreach (float cx in new[] { -300f, 300f, -195f, 195f })
             {
@@ -190,8 +199,8 @@ namespace GameTycoon.Core
                     Mathf.Sin(z * 0.0067f + cx) * 9f);
                 if (dOut > 1f)
                 {
-                    h -= 2.2f * Mathf.Exp(-(d * d) / 200f);
-                    h += 1.5f * Mathf.Exp(
+                    h -= 5f * Mathf.Exp(-(d * d) / 200f);
+                    h += 3f * Mathf.Exp(
                         -Mathf.Pow(d - 24f, 2f) / 260f);
                 }
             }
@@ -199,15 +208,88 @@ namespace GameTycoon.Core
                      { RiverNorthZ(x), RiverSouthZ(x) })
             {
                 float d = Mathf.Abs(z - rz);
-                h = Mathf.Lerp(-3.2f, h, Smooth(10f, 30f, d));
+                h = Mathf.Lerp(-4.5f, h, Smooth(10f, 30f, d));
             }
             float dHwy = Mathf.Min(Mathf.Abs(x - HighwayNsX(z)),
                 Mathf.Min(Mathf.Abs(z - HighwayEwNorthZ(x)),
                           Mathf.Abs(z - HighwayEwSouthZ(x))));
             h *= Smooth(9f, 27f, dHwy);
-            h = Mathf.Lerp(-3.5f, h, Smooth(-600f, -558f, x));
+            h = Mathf.Lerp(-4f, h, Smooth(-600f, -558f, x));
             if (dOut <= 0.01f) h = 0f;
             return h;
+        }
+
+        /// <summary>Patch15 TAHAP 2: bangun ulang mesh
+        /// terrain Ground runtime (scene TIDAK disimpan):
+        /// seg 240 = 241x241 vertex (>=200x200) dari
+        /// HeightAt baru, RecalculateNormals, MeshCollider
+        /// diperbarui ke mesh yang sama, _BumpScale 1,2
+        /// bila material mendukung. Idempoten: mesh hasil
+        /// tahap ini tidak dibangun ulang. Prompt12
+        /// BuildTerrain memakai spesifikasi yang sama bila
+        /// bootstrap-nya jalan sesudah kami.</summary>
+        public static void RebuildTerrainRuntime()
+        {
+            var ground = GameObject.Find("Ground");
+            if (ground == null) return;
+            var mf = ground.GetComponent<MeshFilter>();
+            if (mf == null) return;
+            if (mf.sharedMesh != null &&
+                mf.sharedMesh.name == "TerrainPeta1200_P15T2")
+                return;
+            const int seg = 240;
+            const float size = 1200f;
+            var verts = new Vector3[(seg + 1) * (seg + 1)];
+            var uvs = new Vector2[verts.Length];
+            var tris = new int[seg * seg * 6];
+            for (int j = 0; j <= seg; j++)
+            for (int i = 0; i <= seg; i++)
+            {
+                float x = -size * 0.5f + size * i / seg;
+                float z = -size * 0.5f + size * j / seg;
+                int idx = j * (seg + 1) + i;
+                verts[idx] = new Vector3(x, HeightAt(x, z), z);
+                uvs[idx] = new Vector2(i / (float)seg,
+                                       j / (float)seg);
+            }
+            int t = 0;
+            for (int j = 0; j < seg; j++)
+            for (int i = 0; i < seg; i++)
+            {
+                int a = j * (seg + 1) + i, b = a + 1,
+                    c = a + seg + 1, d = c + 1;
+                tris[t++] = a; tris[t++] = c; tris[t++] = b;
+                tris[t++] = b; tris[t++] = c; tris[t++] = d;
+            }
+            var mesh = new Mesh
+            {
+                name = "TerrainPeta1200_P15T2",
+                indexFormat = UnityEngine.Rendering
+                    .IndexFormat.UInt32,
+            };
+            mesh.vertices = verts;
+            mesh.uv = uvs;
+            mesh.triangles = tris;
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+            mf.sharedMesh = mesh;
+            var col = ground.GetComponent<MeshCollider>();
+            if (col != null)
+            {
+                col.sharedMesh = null; // paksa rebuild collider
+                col.sharedMesh = mesh;
+            }
+            var rend = ground.GetComponent<Renderer>();
+            var mat = rend != null ? rend.sharedMaterial : null;
+            if (mat != null && mat.HasProperty("_BumpScale"))
+                mat.SetFloat("_BumpScale", 1.2f);
+            Debug.Log("P15T2_TERRAIN_RUNTIME verts=" +
+                      mesh.vertexCount + " tris=" +
+                      mesh.triangles.Length / 3 +
+                      " boundsY=" +
+                      mesh.bounds.min.y.ToString("0.0") + ".." +
+                      mesh.bounds.max.y.ToString("0.0") +
+                      " collider=" + (col != null));
         }
 
         // ------------------------------------------------ material
@@ -287,6 +369,11 @@ namespace GameTycoon.Core
             var rootGo = new GameObject("ContinuousMapProps");
             rootGo.transform.SetParent(transform, false);
             _root = rootGo.transform;
+
+            // Patch15 TAHAP 2: terrain kontur baru dulu,
+            // agar hutan/kota tepi/batas duduk di HeightAt
+            // yang sama dengan mesh yang terlihat.
+            RebuildTerrainRuntime();
 
             // Jalan utama + spur luar zona terdaftar kurir.
             RoadNetwork.SeedPrebuiltHighways();
@@ -1071,10 +1158,20 @@ namespace GameTycoon.Core
         {
             var holder = new GameObject("HutanKontinu");
             holder.transform.SetParent(root, false);
-            var trunk = new MeshBuilder();
-            var canopyDark = new MeshBuilder();
-            var canopyLight = new MeshBuilder();
-            var pine = new MeshBuilder();
+            // Patch15 TAHAP 2: builder per chunk 3x3
+            // (400 m, selaras cluster Statis Master2) agar
+            // proxy tajuk hijau lebat per chunk dan detail
+            // hutan tidak satu mesh se-peta. Indeks builder:
+            // 0 batang, 1 tajuk gelap, 2 tajuk terang,
+            // 3 pinus.
+            var chunks = new MeshBuilder[3, 3][];
+            for (int gx = 0; gx < 3; gx++)
+            for (int gz = 0; gz < 3; gz++)
+            {
+                chunks[gx, gz] = new MeshBuilder[4];
+                for (int k = 0; k < 4; k++)
+                    chunks[gx, gz][k] = new MeshBuilder();
+            }
             var rng = new System.Random(20261229);
             int clusters = 0;
             for (int guard = 0; guard < 6000 && clusters < 52;
@@ -1092,8 +1189,7 @@ namespace GameTycoon.Core
                     float z = cz + (float)(rng.NextDouble() * 2 - 1) *
                               30f;
                     if (!ForestSpot(x, z)) continue;
-                    AddTree(trunk, canopyDark, canopyLight, pine,
-                        x, z, rng);
+                    AddTree(chunks, x, z, rng);
                     _forestTrees++;
                 }
             }
@@ -1107,22 +1203,37 @@ namespace GameTycoon.Core
                 float z = rz + side * (20f +
                     (float)rng.NextDouble() * 26f);
                 if (!ForestSpot(x, z)) continue;
-                AddTree(trunk, canopyDark, canopyLight, pine,
-                    x, z, rng);
+                AddTree(chunks, x, z, rng);
                 _forestTrees++;
             }
-            MeshGo(holder.transform, "BatangHutan", trunk,
+            string[] names =
+            {
+                "BatangHutan", "TajukHutanGelap",
+                "TajukHutanTerang", "PinusHutan",
+            };
+            Material[] mats =
+            {
                 Mat("Mat_BatangKontinu",
-                    new Color(0.34f, 0.25f, 0.16f), 0.12f));
-            MeshGo(holder.transform, "TajukHutanGelap", canopyDark,
+                    new Color(0.34f, 0.25f, 0.16f), 0.12f),
                 Mat("Mat_TajukGelap",
-                    new Color(0.18f, 0.38f, 0.19f), 0.1f));
-            MeshGo(holder.transform, "TajukHutanTerang", canopyLight,
+                    new Color(0.16f, 0.40f, 0.17f), 0.1f),
                 Mat("Mat_TajukTerang",
-                    new Color(0.32f, 0.52f, 0.25f), 0.1f));
-            MeshGo(holder.transform, "PinusHutan", pine,
+                    new Color(0.30f, 0.56f, 0.23f), 0.1f),
                 Mat("Mat_PinusKontinu",
-                    new Color(0.15f, 0.33f, 0.21f), 0.1f));
+                    new Color(0.12f, 0.36f, 0.19f), 0.1f),
+            };
+            int chunkMeshes = 0;
+            for (int gx = 0; gx < 3; gx++)
+            for (int gz = 0; gz < 3; gz++)
+            for (int k = 0; k < 4; k++)
+            {
+                if (chunks[gx, gz][k].Verts.Count == 0) continue;
+                MeshGo(holder.transform,
+                    names[k] + "_" + gx + "_" + gz,
+                    chunks[gx, gz][k], mats[k]);
+                chunkMeshes++;
+            }
+            Debug.Log("P15T2_HUTAN_CHUNK mesh=" + chunkMeshes);
             Debug.Log("PETA_KONTINU_HUTAN cluster=" + clusters +
                       " pohon=" + _forestTrees);
         }
@@ -1139,10 +1250,17 @@ namespace GameTycoon.Core
             return true;
         }
 
-        void AddTree(MeshBuilder trunk, MeshBuilder dark,
-                     MeshBuilder light, MeshBuilder pine,
+        void AddTree(MeshBuilder[,][] chunks,
                      float x, float z, System.Random rng)
         {
+            int gx = Mathf.Clamp(
+                Mathf.FloorToInt((x + 600f) / 400f), 0, 2);
+            int gz = Mathf.Clamp(
+                Mathf.FloorToInt((z + 600f) / 400f), 0, 2);
+            var trunk = chunks[gx, gz][0];
+            var dark = chunks[gx, gz][1];
+            var light = chunks[gx, gz][2];
+            var pine = chunks[gx, gz][3];
             float gy = HeightAt(x, z);
             int biome = BiomeMexico.DominantBiome(x, z);
             float s = 0.95f + (float)rng.NextDouble() * 0.55f;
@@ -1152,9 +1270,9 @@ namespace GameTycoon.Core
                 trunk.AddCyl(new Vector3(x, gy + 2.6f * s, z),
                     0.42f * s, 5.2f * s, yaw);
                 pine.AddCone(new Vector3(x, gy + 8.2f * s, z),
-                    3.4f * s, 8.6f * s, yaw);
+                    4.1f * s, 8.6f * s, yaw);
                 pine.AddCone(new Vector3(x, gy + 12.6f * s, z),
-                    2.3f * s, 6.4f * s, yaw + 20f);
+                    2.9f * s, 6.4f * s, yaw + 20f);
             }
             else if (biome == 2) // saguaro gurun (bukan hutan)
             {
@@ -1191,11 +1309,16 @@ namespace GameTycoon.Core
             {
                 trunk.AddCyl(new Vector3(x, gy + 3.4f * s, z),
                     0.5f * s, 6.8f * s, yaw);
+                // Patch15 TAHAP 2: tajuk diperbesar agar
+                // zoom-out lebat hijau, bukan titik jarang.
                 dark.AddBall(new Vector3(x, gy + 9.6f * s, z),
-                    new Vector3(8.6f, 6.2f, 8.6f) * s, yaw);
-                light.AddBall(new Vector3(x + 2.4f * s,
-                    gy + 11.8f * s, z + 1.2f * s),
-                    new Vector3(5.8f, 4.4f, 5.8f) * s, yaw + 30f);
+                    new Vector3(10.4f, 7.0f, 10.4f) * s, yaw);
+                light.AddBall(new Vector3(x + 2.6f * s,
+                    gy + 11.8f * s, z + 1.3f * s),
+                    new Vector3(7.0f, 5.0f, 7.0f) * s, yaw + 30f);
+                light.AddBall(new Vector3(x - 3.0f * s,
+                    gy + 10.6f * s, z - 1.6f * s),
+                    new Vector3(6.0f, 4.4f, 6.0f) * s, yaw + 55f);
             }
         }
 
