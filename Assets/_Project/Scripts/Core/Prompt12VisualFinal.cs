@@ -241,6 +241,19 @@ namespace GameTycoon.Core
             ? ContinuousMapMexico.RiverNorthZ(x)
             : ContinuousMapMexico.RiverSouthZ(x);
 
+        public static float RiverZMeander(bool north, float x)
+        {
+            float baseZ = RiverZ(north, x);
+            float hx = ContinuousMapMexico.HighwayNsX(baseZ) +
+                       Mathf.Sin(baseZ * 0.011f + 0.6f) * 4.5f;
+            // Luruskan perlahan dekat jembatan NS agar jembatan tetap tegak lurus.
+            float bridgeFade = Smooth(26f, 95f, Mathf.Abs(x - hx));
+            float meander =
+                Mathf.Sin(x * 0.016f + (north ? 1.3f : 4.1f)) * 9.5f +
+                Mathf.Sin(x * 0.041f + (north ? 0.2f : 2.1f)) * 3.0f;
+            return baseZ + meander * bridgeFade;
+        }
+
         /// <summary>Tinggi visual Prompt12: kontur halus di atas
         /// HeightAt lama. Zona bangun tetap datar 0, koridor
         /// jalan rata, cekungan sungai + pantai landai.</summary>
@@ -285,9 +298,9 @@ namespace GameTycoon.Core
             h *= Smooth(10f, 34f, dHwy);
             // Cekungan sungai.
             float dRiver = Mathf.Min(
-                Mathf.Abs(z - RiverZ(true, x)),
-                Mathf.Abs(z - RiverZ(false, x)));
-            h = Mathf.Lerp(-3.4f, h, Smooth(9f, 34f, dRiver));
+                Mathf.Abs(z - RiverZMeander(true, x)),
+                Mathf.Abs(z - RiverZMeander(false, x)));
+            h = Mathf.Lerp(-4.2f, h, Smooth(10f, 38f, dRiver));
             // Pantai landai ke laut barat.
             float coast = BiomeMexico.CoastX(z);
             h = Mathf.Lerp(-4.2f, h, Smooth(coast - 26f,
@@ -350,7 +363,7 @@ namespace GameTycoon.Core
                 mb.AddDisc(new Vector3(0f, -2.6f, 0f), 2800f, 36);
                 MeshGo(_root, "ApronP12", mb,
                     ColorMat("Mat_P12_Apron",
-                        new Color(0.80f, 0.66f, 0.46f), 0.05f));
+                        new Color(0.58f, 0.52f, 0.42f), 0.05f));
             }
             // Laut barat memakai shader air yang sama.
             var sea = GameObject.Find("LautBarat");
@@ -462,6 +475,20 @@ namespace GameTycoon.Core
             var holder = new GameObject("SungaiSplineP12");
             holder.transform.SetParent(root, false);
             var water = Res("Mat_P12_Water");
+            if (water != null)
+            {
+                water = new Material(water) { name = "Mat_P12_Water_Runtime" };
+                if (water.HasProperty("_DeepColor"))
+                    water.SetColor("_DeepColor", new Color(0.03f, 0.22f, 0.30f, 0.96f));
+                if (water.HasProperty("_ShallowColor"))
+                    water.SetColor("_ShallowColor", new Color(0.07f, 0.34f, 0.40f, 0.90f));
+                if (water.HasProperty("_FoamColor"))
+                    water.SetColor("_FoamColor", new Color(0.28f, 0.50f, 0.54f, 0.35f));
+                if (water.HasProperty("_BaseColor"))
+                    water.SetColor("_BaseColor", new Color(0.06f, 0.30f, 0.38f, 0.92f));
+                if (water.HasProperty("_Smoothness"))
+                    water.SetFloat("_Smoothness", 0.52f);
+            }
             var bank = TintOf("Mat_P12_BeachSand", "Mat_P12_Bantaran",
                 new Color(0.88f, 0.78f, 0.60f));
             var mud = Res("Mat_P12_Dirt");
@@ -470,29 +497,24 @@ namespace GameTycoon.Core
                 var ctrl = new List<Vector3>();
                 for (float x = -620f; x <= 620f; x += 46f)
                 {
-                    // Kelok organik tambahan di dalam koridor
-                    // sungai (tidak memotong jalan raya/zona).
-                    float meander =
-                        Mathf.Sin(x * 0.018f + (north ? 1.3f : 4.1f)) * 6.0f +
-                        Mathf.Sin(x * 0.047f + (north ? 0f : 2f)) * 2.2f;
-                    float z = RiverZ(north, x) + meander;
-                    ctrl.Add(new Vector3(x, -1.05f, z));
+                    float z = RiverZMeander(north, x);
+                    ctrl.Add(new Vector3(x, -0.85f, z));
                 }
                 var pts = Spline(ctrl, 6);
                 // Tepian pasir + lumpur mengikuti terrain.
                 Ribbon(holder.transform, "BantaranPasirP12",
-                    OffsetPts(pts, 11.8f), 5f, bank, 0.22f, true);
+                    OffsetPts(pts, 14.5f), 5.5f, bank, 0.18f, true);
                 Ribbon(holder.transform, "BantaranPasirP12",
-                    OffsetPts(pts, -11.8f), 5f, bank, 0.22f, true);
+                    OffsetPts(pts, -14.5f), 5.5f, bank, 0.18f, true);
                 Ribbon(holder.transform, "BantaranLumpurP12",
-                    OffsetPts(pts, 8.6f), 3.4f, mud, 0.10f, true);
+                    OffsetPts(pts, 11.2f), 3.2f, mud, 0.08f, true);
                 Ribbon(holder.transform, "BantaranLumpurP12",
-                    OffsetPts(pts, -8.6f), 3.4f, mud, 0.10f, true);
+                    OffsetPts(pts, -11.2f), 3.2f, mud, 0.08f, true);
                 // Air: lebar bervariasi organik.
                 var mb = new MeshBuilder();
                 mb.AddRibbonVar(pts,
-                    i => 16f + Mathf.Sin(i * 0.35f +
-                        (north ? 0f : 2f)) * 3.2f, 0f);
+                    i => 17.5f + Mathf.Sin(i * 0.28f +
+                        (north ? 0f : 2f)) * 2.8f, 0f, false, 0.03f);
                 MeshGo(holder.transform,
                     north ? "SungaiP12Utara" : "SungaiP12Selatan",
                     mb, water);
@@ -503,19 +525,19 @@ namespace GameTycoon.Core
             {
                 new Vector3(560f, -0.6f, 150f),
                 new Vector3(470f, -0.8f, 178f),
-                new Vector3(390f, -1.0f, RiverZ(true, 390f)),
+                new Vector3(390f, -1.0f, RiverZMeander(true, 390f)),
             }, water, bank);
             Tributary(holder.transform, new[]
             {
                 new Vector3(560f, -0.6f, -150f),
                 new Vector3(465f, -0.8f, -180f),
-                new Vector3(385f, -1.0f, RiverZ(false, 385f)),
+                new Vector3(385f, -1.0f, RiverZMeander(false, 385f)),
             }, water, bank);
             Tributary(holder.transform, new[]
             {
                 new Vector3(-300f, -0.6f, 150f),
                 new Vector3(-292f, -0.8f, 182f),
-                new Vector3(-288f, -1.0f, RiverZ(true, -288f)),
+                new Vector3(-288f, -1.0f, RiverZMeander(true, -288f)),
             }, water, bank);
             // Busa pantai mengikuti garis pantai berkelok.
             var coast = new List<Vector3>();
@@ -621,6 +643,17 @@ namespace GameTycoon.Core
                         Mathf.Abs(a.x) < 45f) continue;
                     if (Mathf.Abs(a.z - RiverZ(false, a.x)) < 26f &&
                         Mathf.Abs(a.x) < 45f) continue;
+                    bool nearCross = false;
+                    foreach (bool cn in new[] { true, false })
+                    {
+                        float cz = cn ? ContinuousMapMexico.HighwayEwNorthZ(0f)
+                                      : ContinuousMapMexico.HighwayEwSouthZ(0f);
+                        float cx = ContinuousMapMexico.HighwayNsX(cz) +
+                                   Mathf.Sin(cz * 0.011f + 0.6f) * 4.5f;
+                        if (Vector2.Distance(new Vector2(a.x, a.z), new Vector2(cx, cz)) < 18f)
+                            nearCross = true;
+                    }
+                    if (nearCross) continue;
                     dashMb.AddGroundQuad(a, b, 0.45f, y + 0.06f);
                 }
                 MeshGo(holder.transform, "MarkaTengahP12",
@@ -633,7 +666,8 @@ namespace GameTycoon.Core
                 float z = north
                     ? ContinuousMapMexico.HighwayEwNorthZ(0f)
                     : ContinuousMapMexico.HighwayEwSouthZ(0f);
-                float x = ContinuousMapMexico.HighwayNsX(z);
+                float x = ContinuousMapMexico.HighwayNsX(z) +
+                          Mathf.Sin(z * 0.011f + 0.6f) * 4.5f;
                 var mb = new MeshBuilder();
                 mb.AddDisc(new Vector3(x, 0.34f, z), 11.5f, 20);
                 MeshGo(holder.transform, "PerempatanP12", mb,
@@ -653,7 +687,10 @@ namespace GameTycoon.Core
             var asphalt = Res("Mat_P12_Asphalt");
             foreach (bool north in new[] { true, false })
             {
-                float rz = RiverZ(north, 10f);
+                float approxZ = RiverZ(north, 0f);
+                float approxX = ContinuousMapMexico.HighwayNsX(approxZ) +
+                                Mathf.Sin(approxZ * 0.011f + 0.6f) * 4.5f;
+                float rz = RiverZMeander(north, approxX);
                 float hx = ContinuousMapMexico.HighwayNsX(rz) +
                     Mathf.Sin(rz * 0.011f + 0.6f) * 4.5f;
                 // Arah jembatan sejajar tangen jalan NS di titik
@@ -744,8 +781,8 @@ namespace GameTycoon.Core
             // masa depan) kecuali sabuk hijau tepi zona.
             if (InsideAnyZone(x, z, 3f)) return false;
             float dRiver = Mathf.Min(
-                Mathf.Abs(z - RiverZ(true, x)),
-                Mathf.Abs(z - RiverZ(false, x)));
+                Mathf.Abs(z - RiverZMeander(true, x)),
+                Mathf.Abs(z - RiverZMeander(false, x)));
             if (dRiver < 17f) return false;
             float dHwy = Mathf.Min(
                 Mathf.Abs(x - ContinuousMapMexico.HighwayNsX(z)),
@@ -795,7 +832,7 @@ namespace GameTycoon.Core
             int trees = 0;
             // Cluster padat: lereng Sierra, bantaran sungai,
             // pinggiran lembah/pesisir, semak gurun.
-            for (int attempt = 0; attempt < 7600; attempt++)
+            for (int attempt = 0; attempt < 11500; attempt++)
             {
                 float x, z;
                 int mode = rng.Next(0, 100);
@@ -871,12 +908,15 @@ namespace GameTycoon.Core
                     }
                     var leaf = B(kind == 0 ? "DaunIsland" : "DaunJacaranda",
                                  x, z);
-                    Vector3 c = new Vector3(x, gy + 8.6f * s, z);
-                    for (int k = 0; k < 3; k++)
-                        leaf.AddCard(c, 11.5f * s, 8.5f * s,
-                                     yaw + k * 60f, 0f);
-                    leaf.AddCardTop(c + Vector3.up * 1.6f * s,
-                                    9.5f * s, yaw + 25f);
+                    Vector3 c = new Vector3(x, gy + 7.8f * s, z);
+                    for (int k = 0; k < 5; k++)
+                        leaf.AddCard(c + Vector3.up * ((k % 2) * 0.8f * s),
+                                     13.5f * s, 9.5f * s,
+                                     yaw + k * 36f, (k % 2 == 0 ? 12f : -12f));
+                    leaf.AddCardTop(c + Vector3.up * 2.1f * s,
+                                    11.5f * s, yaw + 18f);
+                    leaf.AddCardTop(c + Vector3.up * 0.6f * s,
+                                    10.2f * s, yaw + 55f);
                 }
                 else if (kind == 2)
                 {
@@ -934,7 +974,7 @@ namespace GameTycoon.Core
                                      yaw + k * 90f, 0f);
                 }
                 trees++;
-                if (trees >= 1180) break;
+                if (trees >= 1850) break;
             }
             ForestTrees = trees;
 
@@ -1035,8 +1075,8 @@ namespace GameTycoon.Core
                             Mathf.Abs(mid.y -
                                 ContinuousMapMexico.HighwayEwSouthZ(mid.x))));
                     if (dHwy < 10f) continue;
-                    if (Mathf.Abs(mid.y - RiverZ(true, mid.x)) < 15f ||
-                        Mathf.Abs(mid.y - RiverZ(false, mid.x)) < 15f)
+                    if (Mathf.Abs(mid.y - RiverZMeander(true, mid.x)) < 15f ||
+                        Mathf.Abs(mid.y - RiverZMeander(false, mid.x)) < 15f)
                         continue;
                     mb.AddGroundQuad(
                         new Vector3(a.x, 0f, a.y),
@@ -1282,11 +1322,7 @@ namespace GameTycoon.Core
                 }
                 // Batu bulat besar di ujung kanan sungai.
                 if ((n == "BukitBatuFaceted" || n == "Mesa") &&
-                    t.position.x > 430f &&
-                    Mathf.Min(Mathf.Abs(t.position.z -
-                        RiverZ(true, t.position.x)),
-                        Mathf.Abs(t.position.z -
-                        RiverZ(false, t.position.x))) < 95f &&
+                    (t.position.z > 240f || t.position.x > 430f) &&
                     t.gameObject.activeSelf)
                 {
                     t.gameObject.SetActive(false);
@@ -1380,7 +1416,8 @@ namespace GameTycoon.Core
                 // Spur aspal lama: samakan aspal abu kusam P12
                 // (bukan hitam pekat / tumpuk).
                 if ((n.StartsWith("SpurAspal_") ||
-                     n == "AspalJembatanSpur") &&
+                     n == "AspalJembatanSpur" ||
+                     n == "RampJembatanSpur") &&
                     t.gameObject.activeSelf)
                 {
                     var sr2 = t.GetComponent<Renderer>();
@@ -1398,27 +1435,20 @@ namespace GameTycoon.Core
         {
             // Bayangan sejuk kebiruan + fog hangat tipis jauh.
             RenderSettings.ambientMode = AmbientMode.Trilight;
-            RenderSettings.ambientSkyColor =
-                new Color(0.40f, 0.50f, 0.68f);
-            RenderSettings.ambientEquatorColor =
-                new Color(0.60f, 0.54f, 0.44f);
-            RenderSettings.ambientGroundColor =
-                new Color(0.36f, 0.30f, 0.24f);
+            RenderSettings.ambientSkyColor = new Color(0.32f, 0.44f, 0.62f);
+            RenderSettings.ambientEquatorColor = new Color(0.50f, 0.47f, 0.40f);
+            RenderSettings.ambientGroundColor = new Color(0.28f, 0.25f, 0.21f);
             RenderSettings.fog = true;
             RenderSettings.fogMode = FogMode.Linear;
-            RenderSettings.fogColor =
-                new Color(0.92f, 0.80f, 0.64f);
-            if (RenderSettings.fogStartDistance < 600f)
-            {
-                RenderSettings.fogStartDistance = 700f;
-                RenderSettings.fogEndDistance = 2300f;
-            }
+            RenderSettings.fogColor = new Color(0.76f, 0.72f, 0.64f);
+            RenderSettings.fogStartDistance = 540f;
+            RenderSettings.fogEndDistance = 1850f;
             foreach (var l in FindObjectsByType<Light>(
                          FindObjectsSortMode.None))
                 if (l.type == LightType.Directional)
                 {
-                    l.color = new Color(1f, 0.90f, 0.74f);
-                    l.shadowStrength = 0.78f;
+                    l.color = new Color(0.96f, 0.88f, 0.76f);
+                    l.shadowStrength = 0.82f;
                 }
         }
 
@@ -1813,38 +1843,55 @@ namespace GameTycoon.Core
                 float yLift, bool followTerrain = false,
                 float uvAlong = 0.08f)
             {
+                if (pts == null || pts.Count < 2) return;
+                int startIdx = _v.Count;
                 float dist = 0f;
-                for (int i = 0; i < pts.Count - 1; i++)
+                int added = 0;
+                for (int i = 0; i < pts.Count; i++)
                 {
-                    Vector3 a = pts[i], b = pts[i + 1];
-                    float seg = Vector3.Distance(a, b);
-                    Vector3 dir = b - a; dir.y = 0f;
-                    if (dir.sqrMagnitude < 0.001f) continue;
+                    Vector3 p = pts[i];
+                    if (i > 0) dist += Vector3.Distance(pts[i - 1], p);
+
+                    Vector3 prevDir = i > 0 ? (p - pts[i - 1]) : (pts[i + 1] - p);
+                    Vector3 nextDir = i < pts.Count - 1 ? (pts[i + 1] - p) : prevDir;
+                    prevDir.y = 0f; nextDir.y = 0f;
+                    if (prevDir.sqrMagnitude > 0.0001f) prevDir.Normalize();
+                    if (nextDir.sqrMagnitude > 0.0001f) nextDir.Normalize();
+                    Vector3 dir = prevDir + nextDir;
+                    if (dir.sqrMagnitude < 0.0001f) dir = nextDir.sqrMagnitude > 0.0001f ? nextDir : Vector3.forward;
                     dir.Normalize();
+
                     Vector3 perp = new Vector3(dir.z, 0f, -dir.x);
-                    Vector3 aL = a - perp * (widthAt(i) * 0.5f);
-                    Vector3 aR = a + perp * (widthAt(i) * 0.5f);
-                    Vector3 bL = b - perp * (widthAt(i + 1) * 0.5f);
-                    Vector3 bR = b + perp * (widthAt(i + 1) * 0.5f);
+                    float hw = widthAt(i) * 0.5f;
+                    Vector3 L = p - perp * hw;
+                    Vector3 R = p + perp * hw;
                     if (followTerrain)
                     {
-                        aL.y = Height12(aL.x, aL.z) + yLift;
-                        aR.y = Height12(aR.x, aR.z) + yLift;
-                        bL.y = Height12(bL.x, bL.z) + yLift;
-                        bR.y = Height12(bR.x, bR.z) + yLift;
+                        L.y = Height12(L.x, L.z) + yLift;
+                        R.y = Height12(R.x, R.z) + yLift;
                     }
                     else
                     {
-                        aL.y = a.y + yLift; aR.y = a.y + yLift;
-                        bL.y = b.y + yLift; bR.y = b.y + yLift;
+                        L.y = p.y + yLift;
+                        R.y = p.y + yLift;
                     }
-                    float v0 = dist * uvAlong;
-                    float v1 = (dist + seg) * uvAlong;
-                    Quad(aL, bL, bR, aR,
-                         new Vector2(0f, v0), new Vector2(0f, v1),
-                         new Vector2(1f, v1), new Vector2(1f, v0),
-                         Vector3.up);
-                    dist += seg;
+
+                    float v = dist * uvAlong;
+                    _v.Add(L); _v.Add(R);
+                    _n.Add(Vector3.up); _n.Add(Vector3.up);
+                    _uv.Add(new Vector2(0f, v));
+                    _uv.Add(new Vector2(1f, v));
+
+                    if (added > 0)
+                    {
+                        int pL = startIdx + (added - 1) * 2;
+                        int pR = pL + 1;
+                        int cL = pL + 2;
+                        int cR = pL + 3;
+                        _t.Add(pL); _t.Add(cL); _t.Add(cR);
+                        _t.Add(pL); _t.Add(cR); _t.Add(pR);
+                    }
+                    added++;
                 }
             }
 
