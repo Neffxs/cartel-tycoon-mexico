@@ -249,12 +249,17 @@ namespace GameTycoon.Core
         {
             // 0 milik pemain hijau-biru, 1 siap beli kuning,
             // 2 rival/terkunci merah.
+            // Dash putus-putus transparan alpha 0,30,
+            // tanpa emission (permintaan Dixky).
             0 => Mat("Mat_BatasPemain",
-                     new Color(0.10f, 0.55f, 0.38f), 0.3f, 0f, true),
+                     new Color(0.10f, 0.55f, 0.38f),
+                     0.3f, 0f, false, 0.30f),
             1 => Mat("Mat_BatasSiapBeli",
-                     new Color(0.92f, 0.72f, 0.20f), 0.3f, 0f, true),
+                     new Color(0.92f, 0.72f, 0.20f),
+                     0.3f, 0f, false, 0.32f),
             _ => Mat("Mat_BatasRival",
-                     new Color(0.80f, 0.26f, 0.20f), 0.3f, 0f, true),
+                     new Color(0.80f, 0.26f, 0.20f),
+                     0.3f, 0f, false, 0.28f),
         };
 
         // Patch15 1B: bukan tint full-region (overdraw),
@@ -432,7 +437,7 @@ namespace GameTycoon.Core
                     Vector2 end = a + dir * 10f;
                     mb.AddGroundQuad(
                         new Vector3(a.x, 0f, a.y),
-                        new Vector3(end.x, 0f, end.y), 1.5f, 0.42f);
+                        new Vector3(end.x, 0f, end.y), 1.2f, 0.42f);
                     _borderDashes++;
                 }
                 var go = new GameObject("BatasOrganik_" + i);
@@ -449,8 +454,8 @@ namespace GameTycoon.Core
                 // dalam border menggantikan TintOrganik
                 // full-region; tidak ada bidang transparan luas.
                 var tb = new MeshBuilder();
-                const int M = 144;
-                const float ribbonW = 7f;
+                const int M = 288;
+                const float ribbonW = 4f;
                 Vector2 cen = Centers[i];
                 Vector3 Outer(int k)
                 {
@@ -470,6 +475,7 @@ namespace GameTycoon.Core
                 }
                 for (int k = 0; k < M; k++)
                 {
+                    if (k % 6 >= 3) continue; // ribbon ikut putus-putus
                     Vector3 oa = Outer(k), ob = Outer(k + 1);
                     Vector3 mid = (oa + ob) * 0.5f;
                     if (NearHighway(mid.x, mid.z, 9f)) continue;

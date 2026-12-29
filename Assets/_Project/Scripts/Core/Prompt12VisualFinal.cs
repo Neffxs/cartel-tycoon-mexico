@@ -1416,15 +1416,18 @@ namespace GameTycoon.Core
 
         Material BorderMat(int state) => state switch
         {
+            // Putus-putus + transparan (permintaan Dixky):
+            // alpha 0,28-0,32, tanpa emission agar tidak
+            // menyala mencolok di atas terrain.
             0 => ColorMat("Mat_P12_BatasPemain",
                      new Color(0.18f, 0.78f, 0.44f),
-                     0.2f, 0f, 0.48f, true),
+                     0.2f, 0f, 0.34f),
             1 => ColorMat("Mat_P12_BatasSiapBeli",
                      new Color(0.96f, 0.78f, 0.22f),
-                     0.2f, 0f, 0.56f, true),
+                     0.2f, 0f, 0.35f),
             _ => ColorMat("Mat_P12_BatasTerkunci",
                      new Color(0.86f, 0.26f, 0.22f),
-                     0.2f, 0f, 0.52f, true),
+                     0.2f, 0f, 0.32f),
         };
 
         Material TintMat(int state) => state switch
@@ -1448,12 +1451,17 @@ namespace GameTycoon.Core
             holder.transform.SetParent(root, false);
             for (int i = 0; i < Centers.Length; i++)
             {
-                // Pita kontinu lembut mengikuti terrain,
-                // terputus halus di koridor jalan/sungai.
+                // Garis batas PUTUS-PUTUS mengikuti terrain:
+                // pola 4 segmen nyala / 4 segmen celah
+                // (segmen ~4 m, dash ~12 m, gap ~12 m),
+                // lebar dipipihkan 5,2 -> 1,8 m, alpha
+                // 0,32-0,35 di BorderMat. Terputus juga di
+                // koridor jalan/sungai.
                 var mb = new MeshBuilder();
-                const int N = 180;
+                const int N = 360;
                 for (int k = 0; k < N; k++)
                 {
+                    if (k % 8 >= 4) continue; // celah dash
                     Vector2 a = BorderPoint(i,
                         k / (float)N * Mathf.PI * 2f);
                     Vector2 b = BorderPoint(i,
@@ -1473,7 +1481,7 @@ namespace GameTycoon.Core
                         continue;
                     mb.AddGroundQuad(
                         new Vector3(a.x, 0f, a.y),
-                        new Vector3(b.x, 0f, b.y), 5.2f, 0.30f, true);
+                        new Vector3(b.x, 0f, b.y), 1.8f, 0.30f, true);
                 }
                 var go = MeshGo(holder.transform,
                     "PitaBatasP12_" + i, mb, BorderMat(2));
