@@ -177,6 +177,7 @@ namespace GameTycoon.Core
             BuildHighways(_root);
             BuildBridges(_root);
             BuildForest(_root);
+            BuildOasisAndFields(_root);
             BuildBorders(_root);
             BuildRegionNames(_root);
             BuildTownClusters(_root);
@@ -234,6 +235,68 @@ namespace GameTycoon.Core
                     Mathf.Abs(z - Centers[i].y) <=
                         Halves[i].y + margin)
                     return true;
+            return false;
+        }
+
+        /// <summary>Patch14: inti yang dilindungi dari pohon.
+        /// Hanya elips tengah region (0.56*Halves), plaza kota
+        /// NE, landasan Aerodromo Sierra Seca (i=6), koridor
+        /// jalan raya >=19, sungai >=20, bangunan pemain >=26.
+        /// Di luar itu hutan boleh masuk pinggiran region
+        /// (tidak ada lagi tembok pohon lurus di tepi zona).</summary>
+        public static bool InsidePlayableCore(float x, float z,
+            List<Vector3> buildings = null)
+        {
+            for (int i = 0; i < Centers.Length; i++)
+            {
+                float dx = (x - Centers[i].x) /
+                           (Halves[i].x * 0.56f);
+                float dz = (z - Centers[i].y) /
+                           (Halves[i].y * 0.56f);
+                if (dx * dx + dz * dz <= 1f) return true;
+                // Plaza kota NE (rect sama SketchfabBestVisual).
+                float bx = Centers[i].x + Halves[i].x - 58f;
+                float bz = Centers[i].y + Halves[i].y - 58f;
+                float pcx = i == 4 ? bx - 2f : bx - 16f;
+                float pcz = i == 4 ? bz + 16f : bz;
+                float pw = (i == 4 ? 116f : 92f) * 0.5f + 6f;
+                float pd = (i == 4 ? 84f : 62f) * 0.5f + 6f;
+                // Plaza + blok fasilitas/rumah pendamping selatan.
+                if (Mathf.Abs(x - pcx) <= pw &&
+                    z <= pcz + pd && z >= pcz - 82f) return true;
+                // Markas rival NW (i != 4) bebas pohon.
+                if (i != 4)
+                {
+                    float hx = Centers[i].x - Halves[i].x + 54f;
+                    float hz = Centers[i].y + Halves[i].y - 54f;
+                    if (hx < BiomeMexico.CoastX(hz) + 48f)
+                        hx = BiomeMexico.CoastX(hz) + 48f;
+                    if (Mathf.Abs(x - hx) <= 44f &&
+                        Mathf.Abs(z - hz) <= 34f) return true;
+                }
+            }
+            // Landasan Aerodromo Sierra Seca (i=6).
+            float ax = (x - 450f) / 105f, az = z / 60f;
+            if (ax * ax + az * az <= 1f) return true;
+            float dHwy = Mathf.Min(
+                Mathf.Abs(x - ContinuousMapMexico.HighwayNsX(z)),
+                Mathf.Min(
+                    Mathf.Abs(z -
+                        ContinuousMapMexico.HighwayEwNorthZ(x)),
+                    Mathf.Abs(z -
+                        ContinuousMapMexico.HighwayEwSouthZ(x))));
+            if (dHwy < 19f) return true;
+            float dRiver = Mathf.Min(
+                Mathf.Abs(z - RiverZMeander(true, x)),
+                Mathf.Abs(z - RiverZMeander(false, x)));
+            if (dRiver < 20f) return true;
+            if (buildings != null)
+                foreach (var b in buildings)
+                {
+                    float dx = b.x - x, dz = b.z - z;
+                    if (dx * dx + dz * dz < 26f * 26f)
+                        return true;
+                }
             return false;
         }
 
@@ -365,8 +428,19 @@ namespace GameTycoon.Core
                     ColorMat("Mat_P12_Apron",
                         new Color(0.58f, 0.52f, 0.42f), 0.05f));
             }
-            // Laut barat memakai shader air yang sama.
-            var sea = GameObject.Find("LautBarat");
+            // Laut barat: ada 2 objek bernama LautBarat (terrain
+            // + minimap); pilih yang bukan AreaMinimap.
+            GameObject sea = null;
+            foreach (var st in FindObjectsByType<Transform>(
+                         FindObjectsInactive.Include,
+                         FindObjectsSortMode.None))
+            {
+                if (st.name != "LautBarat") continue;
+                string anc = "";
+                for (var par = st.parent; par != null;
+                     par = par.parent) anc += "|" + par.name;
+                if (!anc.Contains("AreaMinimap")) sea = st.gameObject;
+            }
             if (sea != null)
             {
                 var sr = sea.GetComponent<Renderer>();
@@ -376,9 +450,10 @@ namespace GameTycoon.Core
                     seaMat = new Material(Shader.Find(
                         "Universal Render Pipeline/Lit"))
                         { name = "Mat_P12_Laut" };
+                    // Patch14: laut dalam doff, tanpa silau putih.
                     seaMat.SetColor("_BaseColor",
-                        new Color(0.04f, 0.32f, 0.40f, 0.97f));
-                    seaMat.SetFloat("_Smoothness", 0.62f);
+                        new Color(0.02f, 0.18f, 0.27f, 1f));
+                    seaMat.SetFloat("_Smoothness", 0.22f);
                     seaMat.SetFloat("_Cull", 0f);
                     if (seaMat.HasProperty("_DeepColor"))
                     {
@@ -393,10 +468,29 @@ namespace GameTycoon.Core
                     _mats["Mat_P12_Laut"] = seaMat;
                 }
                 if (sr != null) sr.sharedMaterial = seaMat;
+                // Ocean bertekstur lama: tint gelap doff yang
+                // sama (bukan material polos, hindari z-fighting
+                // dua bidang selevel dengan LautBarat).
+                var ocean = GameObject.Find("Bld_OceanPeta");
+                if (ocean != null)
+                {
+                    var orr = ocean.GetComponent<Renderer>();
+                    if (orr != null && orr.sharedMaterial != null)
+                    {
+                        var om = new Material(orr.sharedMaterial)
+                            { name = "Mat_P14_OceanGelap" };
+                        if (om.HasProperty("_BaseColor"))
+                            om.SetColor("_BaseColor",
+                                new Color(0.30f, 0.52f, 0.60f, 1f));
+                        if (om.HasProperty("_Smoothness"))
+                            om.SetFloat("_Smoothness", 0.22f);
+                        orr.sharedMaterial = om;
+                    }
+                }
                 sea.transform.position =
-                    new Vector3(-1080f, -1.6f, 0f);
+                    new Vector3(-1400f, -1.85f, 0f);
                 sea.transform.localScale =
-                    new Vector3(95f, 1f, 320f);
+                    new Vector3(180f, 1f, 320f);
             }
         }
 
@@ -777,26 +871,8 @@ namespace GameTycoon.Core
             if (Mathf.Abs(x) > 585f || Mathf.Abs(z) > 585f)
                 return false;
             if (x < BiomeMexico.CoastX(z) + 14f) return false;
-            // Di luar zona bangun pemain (clearance bangunan
-            // masa depan) kecuali sabuk hijau tepi zona.
-            if (InsideAnyZone(x, z, 3f)) return false;
-            float dRiver = Mathf.Min(
-                Mathf.Abs(z - RiverZMeander(true, x)),
-                Mathf.Abs(z - RiverZMeander(false, x)));
-            if (dRiver < 17f) return false;
-            float dHwy = Mathf.Min(
-                Mathf.Abs(x - ContinuousMapMexico.HighwayNsX(z)),
-                Mathf.Min(
-                    Mathf.Abs(z -
-                        ContinuousMapMexico.HighwayEwNorthZ(x)),
-                    Mathf.Abs(z -
-                        ContinuousMapMexico.HighwayEwSouthZ(x))));
-            if (dHwy < 15f) return false;
-            foreach (var b in buildings)
-            {
-                float dx = b.x - x, dz = b.z - z;
-                if (dx * dx + dz * dz < 22f * 22f) return false;
-            }
+            // Patch14: hanya inti playable yang dilindungi.
+            if (InsidePlayableCore(x, z, buildings)) return false;
             return true;
         }
 
@@ -830,18 +906,19 @@ namespace GameTycoon.Core
 
             var rng = new System.Random(12012);
             int trees = 0;
+            int lantaiHutan = 0;
             // Cluster padat: lereng Sierra, bantaran sungai,
             // pinggiran lembah/pesisir, semak gurun.
-            for (int attempt = 0; attempt < 11500; attempt++)
+            for (int attempt = 0; attempt < 18000; attempt++)
             {
                 float x, z;
                 int mode = rng.Next(0, 100);
-                if (mode < 34)
+                if (mode < 26)
                 {   // Sierra timur + Canon
                     x = 270f + (float)rng.NextDouble() * 320f;
                     z = (float)(rng.NextDouble() * 2 - 1) * 580f;
                 }
-                else if (mode < 58)
+                else if (mode < 46)
                 {   // Bantaran sungai (di luar air)
                     x = (float)(rng.NextDouble() * 2 - 1) * 575f;
                     bool north = rng.Next(0, 2) == 0;
@@ -849,18 +926,28 @@ namespace GameTycoon.Core
                     z = RiverZ(north, x) + side *
                         (20f + (float)rng.NextDouble() * 46f);
                 }
-                else if (mode < 78)
-                {   // Lembah subur + pesisir
-                    x = -560f + (float)rng.NextDouble() * 620f;
-                    z = (float)(rng.NextDouble() * 2 - 1) * 300f;
+                else if (mode < 72)
+                {   // Lembah hijau + pesisir: titik di dalam
+                    // region hijau (Valle/Llanos/Costa) di luar
+                    // inti elips, bukan hanya pinggirannya.
+                    int r = new[] { 4, 5, 3, 4, 5 }[rng.Next(0, 5)];
+                    x = Centers[r].x + (float)(rng.NextDouble() * 2 - 1) *
+                        Halves[r].x * 0.98f;
+                    z = Centers[r].y + (float)(rng.NextDouble() * 2 - 1) *
+                        Halves[r].y * 0.98f;
+                }
+                else if (mode < 84)
+                {   // Seluruh peta organik (lereng Sierra ikut).
+                    x = (float)(rng.NextDouble() * 2 - 1) * 580f;
+                    z = (float)(rng.NextDouble() * 2 - 1) * 580f;
                 }
                 else
                 {   // Pinggiran region acak
                     int r = rng.Next(0, Centers.Length);
                     float ang = (float)rng.NextDouble() *
                                 Mathf.PI * 2f;
-                    float rad = 1.02f +
-                        (float)rng.NextDouble() * 0.35f;
+                    float rad = 0.62f +
+                        (float)rng.NextDouble() * 0.62f;
                     x = Centers[r].x + Mathf.Cos(ang) *
                         Halves[r].x * rad;
                     z = Centers[r].y + Mathf.Sin(ang) *
@@ -874,9 +961,17 @@ namespace GameTycoon.Core
                 float cluster = Mathf.PerlinNoise(
                     x * 0.012f + 9f, z * 0.012f + 3f);
                 if (rng.NextDouble() >
-                    density * (0.35f + cluster * 1.15f)) continue;
+                    density * (0.22f + cluster * 1.45f)) continue;
 
                 float gy = Height12(x, z);
+                // Bercak lantai hutan gelap di bawah cluster besar.
+                if (cluster > 0.70f && lantaiHutan < 280 &&
+                    rng.NextDouble() < 0.30)
+                {
+                    B("LantaiHutan", x, z).AddDiscTerrain(
+                        x, z, 13f + cluster * 10f, 0.08f, 10);
+                    lantaiHutan++;
+                }
                 float s = 0.95f + (float)rng.NextDouble() * 0.75f;
                 float yaw = (float)rng.NextDouble() * 360f;
                 int kind;
@@ -974,7 +1069,7 @@ namespace GameTycoon.Core
                                      yaw + k * 90f, 0f);
                 }
                 trees++;
-                if (trees >= 1850) break;
+                if (trees >= 2600) break;
             }
             ForestTrees = trees;
 
@@ -985,6 +1080,9 @@ namespace GameTycoon.Core
                 { "DaunIsland", Res("Mat_P12_FoliageIsland") },
                 { "DaunJacaranda", Res("Mat_P12_FoliageJacaranda") },
                 { "DaunPinus", Res("Mat_P12_FoliagePine") },
+                { "LantaiHutan", ColorMat("Mat_P14_LantaiHutan",
+                      new Color(0.14f, 0.28f, 0.13f),
+                      0.05f, 0f, 0.28f) },
             };
             foreach (var kv in builders)
             {
@@ -993,9 +1091,109 @@ namespace GameTycoon.Core
                         kv.Key.LastIndexOf('_') - 1));
                 var mat = speciesMats.TryGetValue(species, out var mm)
                     ? mm : speciesMats["Batang"];
-                MeshGo(holder.transform, "HutanP12_" + kv.Key,
+                MeshGo(holder.transform, kv.Key.StartsWith("LantaiHutan") ? "LantaiHutanP14_" + kv.Key : "HutanP12_" + kv.Key,
                     kv.Value, mat, species == "Batang");
             }
+        }
+
+        // -------------------------- oasis + ladang NPC P14
+        /// <summary>Visual-only: 3 oasis gurun utara + petak
+        /// ladang NPC di luar inti lembah. Merged mesh per
+        /// material, tanpa collider/BuildingBase.</summary>
+        void BuildOasisAndFields(Transform root)
+        {
+            var holder = new GameObject("OasisLadangP14");
+            holder.transform.SetParent(CullRoot(), false);
+            var sand = new MeshBuilder();
+            var waterMb = new MeshBuilder();
+            var rock = new MeshBuilder();
+            var trunk = new MeshBuilder();
+            var leaf = new MeshBuilder();
+            var oasisSpots = new[]
+            {
+                new Vector2(-470f, 300f), new Vector2(250f, 470f),
+                new Vector2(520f, 300f),
+            };
+            var rng = new System.Random(1414);
+            foreach (var o in oasisSpots)
+            {
+                sand.AddDiscTerrain(o.x, o.y, 22f, 0.06f, 14);
+                waterMb.AddDiscTerrain(o.x, o.y, 15f, 0.14f, 14);
+                for (int k = 0; k < 7; k++)
+                {
+                    float a = k / 7f * Mathf.PI * 2f + 0.4f;
+                    float rx = o.x + Mathf.Cos(a) * 18f;
+                    float rz = o.y + Mathf.Sin(a) * 18f;
+                    rock.AddBox(new Vector3(rx,
+                        Height12(rx, rz) + 0.8f, rz),
+                        new Vector3(3.2f, 1.7f, 2.4f),
+                        a * Mathf.Rad2Deg);
+                }
+                for (int k = 0; k < 4; k++)
+                {
+                    float a = k * 1.7f + o.x * 0.01f;
+                    float px = o.x + Mathf.Cos(a) * 19f;
+                    float pz = o.y + Mathf.Sin(a) * 19f;
+                    float gy = Height12(px, pz);
+                    trunk.AddCylinder(new Vector3(px, gy - 0.3f, pz),
+                        new Vector3(px + 1.6f, gy + 9f, pz + 0.8f),
+                        0.34f, 6);
+                    for (int f = 0; f < 6; f++)
+                        leaf.AddCard(new Vector3(px + 1.6f +
+                            Mathf.Sin(f * 60f * Mathf.Deg2Rad) * 3f,
+                            gy + 9.6f, pz + 0.8f +
+                            Mathf.Cos(f * 60f * Mathf.Deg2Rad) * 3f),
+                            7f, 3f, f * 60f + 90f, -30f);
+                }
+            }
+            MeshGo(holder.transform, "OasisPasirP14", sand,
+                TintOf("Mat_P12_BeachSand", "Mat_P14_OasisPasir",
+                    new Color(0.86f, 0.76f, 0.56f)));
+            MeshGo(holder.transform, "OasisKolamP14", waterMb,
+                ColorMat("Mat_P14_OasisAir",
+                    new Color(0.05f, 0.30f, 0.36f), 0.35f, 0f, 0.92f));
+            MeshGo(holder.transform, "OasisBatuP14", rock,
+                ColorMat("Mat_P14_BatuOasis",
+                    new Color(0.52f, 0.47f, 0.40f), 0.10f), true);
+            MeshGo(holder.transform, "OasisBatangP14", trunk,
+                ColorMat("Mat_P12_Batang",
+                    new Color(0.36f, 0.27f, 0.19f), 0.10f));
+            MeshGo(holder.transform, "OasisPalemP14", leaf,
+                Res("Mat_P12_FoliageIsland"));
+
+            // Ladang NPC: strip hijau/cokelat/emas berjajar.
+            var fields = new[]
+            {
+                new Vector3(-242f, -72f, 12f),
+                new Vector3(232f, -84f, -8f),
+                new Vector3(-498f, -96f, 20f),
+                new Vector3(-302f, -472f, -14f),
+                new Vector3(92f, -482f, 10f),
+                new Vector3(-262f, 96f, -18f),
+            };
+            var cropMbs = new[] { new MeshBuilder(),
+                new MeshBuilder(), new MeshBuilder() };
+            foreach (var f in fields)
+                for (int strip = 0; strip < 3; strip++)
+                {
+                    float off = (strip - 1) * 11.5f;
+                    float rad = f.z * Mathf.Deg2Rad;
+                    float cx = f.x + Mathf.Cos(rad) * off;
+                    float cz = f.y - Mathf.Sin(rad) * off;
+                    cropMbs[strip].AddBox(new Vector3(cx,
+                        Height12(cx, cz) + 0.10f, cz),
+                        new Vector3(10.5f, 0.22f, 46f), f.z);
+                }
+            string[] cropNames = { "LadangHijauP14",
+                "LadangCokelatP14", "LadangEmasP14" };
+            Color[] cropCols = { new Color(0.30f, 0.48f, 0.20f),
+                new Color(0.45f, 0.33f, 0.20f),
+                new Color(0.62f, 0.52f, 0.24f) };
+            for (int i = 0; i < 3; i++)
+                MeshGo(holder.transform, cropNames[i], cropMbs[i],
+                    ColorMat("Mat_P14_" + cropNames[i],
+                        cropCols[i], 0.06f));
+            _ = rng;
         }
 
         // ------------------------------------- batas + nama region
@@ -1024,29 +1222,29 @@ namespace GameTycoon.Core
         Material BorderMat(int state) => state switch
         {
             0 => ColorMat("Mat_P12_BatasPemain",
-                     new Color(0.16f, 0.72f, 0.42f),
-                     0.2f, 0f, 0.30f, true),
+                     new Color(0.18f, 0.78f, 0.44f),
+                     0.2f, 0f, 0.48f, true),
             1 => ColorMat("Mat_P12_BatasSiapBeli",
-                     new Color(0.95f, 0.76f, 0.24f),
-                     0.2f, 0f, 0.30f, true),
+                     new Color(0.96f, 0.78f, 0.22f),
+                     0.2f, 0f, 0.56f, true),
             _ => ColorMat("Mat_P12_BatasTerkunci",
-                     new Color(0.84f, 0.30f, 0.24f),
-                     0.2f, 0f, 0.28f, true),
+                     new Color(0.86f, 0.26f, 0.22f),
+                     0.2f, 0f, 0.52f, true),
         };
 
         Material TintMat(int state) => state switch
         {
             0 => ColorMat("Mat_P12_TintPemain",
                      new Color(0.20f, 0.70f, 0.45f),
-                     0.1f, 0f, 0.035f),
+                     0.1f, 0f, 0f),
             1 => ColorMat("Mat_P12_TintSiapBeli",
-                     new Color(0.95f, 0.78f, 0.25f),
-                     0.1f, 0f, 0.03f),
-            // Terkunci: tint desaturasi sejuk, bioma tetap
-            // terlihat (bukan cat oranye penuh).
+                     new Color(0.96f, 0.78f, 0.22f),
+                     0.1f, 0f, 0.055f),
+            // Terkunci/rival: ungu-kelabu redup, bioma tetap
+            // terlihat di bawahnya.
             _ => ColorMat("Mat_P12_TintTerkunci",
-                     new Color(0.42f, 0.48f, 0.55f),
-                     0.1f, 0f, 0.10f),
+                     new Color(0.28f, 0.30f, 0.38f),
+                     0.1f, 0f, 0.18f),
         };
 
         void BuildBorders(Transform root)
@@ -1080,7 +1278,7 @@ namespace GameTycoon.Core
                         continue;
                     mb.AddGroundQuad(
                         new Vector3(a.x, 0f, a.y),
-                        new Vector3(b.x, 0f, b.y), 2.3f, 0.30f, true);
+                        new Vector3(b.x, 0f, b.y), 5.2f, 0.30f, true);
                 }
                 var go = MeshGo(holder.transform,
                     "PitaBatasP12_" + i, mb, BorderMat(2));
@@ -1156,7 +1354,7 @@ namespace GameTycoon.Core
                 float y = Height12(x, z) + 0.55f;
                 foreach (var (dy, col, name) in new[]
                 {
-                    (0f, new Color(0f, 0f, 0f, 0.45f), "BayanganNama"),
+                    (0f, new Color(0f, 0f, 0f, 0.62f), "BayanganNama"),
                     (0.12f, Color.white, "NamaDatar"),
                 })
                 {
@@ -1170,7 +1368,7 @@ namespace GameTycoon.Core
                     var tm = go.AddComponent<TextMesh>();
                     tm.text = RegionNames[i];
                     tm.fontSize = 72;
-                    tm.characterSize = 0.56f;
+                    tm.characterSize = 0.78f;
                     tm.anchor = TextAnchor.MiddleCenter;
                     tm.alignment = TextAlignment.Center;
                     tm.fontStyle = FontStyle.Bold;
@@ -1321,8 +1519,9 @@ namespace GameTycoon.Core
                     hidden++;
                 }
                 // Batu bulat besar di ujung kanan sungai.
+                // Patch14: SEMUA batu faceted/mesa lama hilang
+                // (termasuk batu putih selatan).
                 if ((n == "BukitBatuFaceted" || n == "Mesa") &&
-                    (t.position.z > 240f || t.position.x > 430f) &&
                     t.gameObject.activeSelf)
                 {
                     t.gameObject.SetActive(false);
@@ -1441,8 +1640,8 @@ namespace GameTycoon.Core
             RenderSettings.fog = true;
             RenderSettings.fogMode = FogMode.Linear;
             RenderSettings.fogColor = new Color(0.76f, 0.72f, 0.64f);
-            RenderSettings.fogStartDistance = 540f;
-            RenderSettings.fogEndDistance = 1850f;
+            RenderSettings.fogStartDistance = 720f;
+            RenderSettings.fogEndDistance = 2700f;
             foreach (var l in FindObjectsByType<Light>(
                          FindObjectsSortMode.None))
                 if (l.type == LightType.Directional)
@@ -1908,6 +2107,27 @@ namespace GameTycoon.Core
                         Mathf.Cos(a1) * radius, 0f,
                         Mathf.Sin(a1) * radius);
                     AddTri(center, p1, p0);
+                }
+            }
+
+            /// <summary>Disc mengikuti tinggi terrain per titik
+            /// tepi (lantai hutan/oasis, yLift di atas tanah).</summary>
+            public void AddDiscTerrain(float cx, float cz,
+                float radius, float yLift, int seg)
+            {
+                var center = new Vector3(cx,
+                    Height12(cx, cz) + yLift, cz);
+                for (int i = 0; i < seg; i++)
+                {
+                    float a0 = i / (float)seg * Mathf.PI * 2f;
+                    float a1 = (i + 1) / (float)seg * Mathf.PI * 2f;
+                    float x0 = cx + Mathf.Cos(a0) * radius;
+                    float z0 = cz + Mathf.Sin(a0) * radius;
+                    float x1 = cx + Mathf.Cos(a1) * radius;
+                    float z1 = cz + Mathf.Sin(a1) * radius;
+                    AddTri(center,
+                        new Vector3(x1, Height12(x1, z1) + yLift, z1),
+                        new Vector3(x0, Height12(x0, z0) + yLift, z0));
                 }
             }
 

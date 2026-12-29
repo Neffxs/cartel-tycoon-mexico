@@ -50,6 +50,11 @@ namespace GameTycoon.Building
         readonly List<GameObject> _gridPads =
             new List<GameObject>();
         bool _dragging;
+        // Patch14 toast wilayah terkunci.
+        GameObject _toastRoot;
+        Text _toastText;
+        float _toastUntil;
+        int _toastRegion = -1;
         // Selisih preview - titik sentuh saat drag mulai, agar
         // preview tidak melompat ke bawah jari.
         Vector3 _dragOffset;
@@ -138,6 +143,9 @@ namespace GameTycoon.Building
 
         void Update()
         {
+            if (_toastRoot != null && _toastRoot.activeSelf &&
+                Time.unscaledTime > _toastUntil)
+                _toastRoot.SetActive(false);
             if (_preview == null) return;
             HandleDragInput();
             RefreshFloatingButtons();
@@ -423,6 +431,21 @@ namespace GameTycoon.Building
                 }
             }
 
+            // Patch14: mencoba menempatkan di region terkunci
+            // -> toast menyebut nama regionnya dengan jelas.
+            if (!_isValid && TerritoryManager.Instance != null)
+            {
+                int ri = TerritoryManager.Instance.RegionIndexAt(p);
+                if (ri >= 0 && !TerritoryManager.Instance
+                        .IsRegionUnlocked(ri) &&
+                    (ri != _toastRegion ||
+                     Time.unscaledTime > _toastUntil))
+                {
+                    _toastRegion = ri;
+                    ShowLockedToast(TerritoryManager.Instance
+                        .regions[ri].regionName);
+                }
+            }
             Material ghost = _isValid ? _ghostValid : _ghostInvalid;
             foreach (Renderer r in _previewRenderers) r.sharedMaterial = ghost;
             if (confirmButton != null) confirmButton.interactable = _isValid;
@@ -457,6 +480,50 @@ namespace GameTycoon.Building
                     cancelButton.GetComponent<RectTransform>().anchoredPosition =
                         local + new Vector2(85f, 0f);
             }
+        }
+
+        /// <summary>Patch14: toast kecil Modern Sinaloa
+        /// (panel obsidian, teks emas) di atas-tengah layar.</summary>
+        void ShowLockedToast(string regionName)
+        {
+            if (_toastRoot == null)
+            {
+                var canvas = canvasRect != null
+                    ? canvasRect.GetComponentInParent<Canvas>()
+                    : FindFirstObjectByType<Canvas>();
+                if (canvas == null) return;
+                _toastRoot = new GameObject("ToastWilayahTerkunci");
+                _toastRoot.transform.SetParent(canvas.transform,
+                    false);
+                var img = _toastRoot.AddComponent<Image>();
+                img.color = new Color(0.07f, 0.08f, 0.10f, 0.92f);
+                img.raycastTarget = false;
+                var rt = _toastRoot.GetComponent<RectTransform>();
+                rt.anchorMin = rt.anchorMax = new Vector2(0.5f, 1f);
+                rt.pivot = new Vector2(0.5f, 1f);
+                rt.anchoredPosition = new Vector2(0f, -92f);
+                rt.sizeDelta = new Vector2(640f, 54f);
+                var tgo = new GameObject("TeksToast");
+                tgo.transform.SetParent(_toastRoot.transform, false);
+                _toastText = tgo.AddComponent<Text>();
+                _toastText.font = Resources.GetBuiltinResource<Font>(
+                    "LegacyRuntime.ttf");
+                _toastText.fontSize = 26;
+                _toastText.fontStyle = FontStyle.Bold;
+                _toastText.alignment = TextAnchor.MiddleCenter;
+                _toastText.color = new Color(0.83f, 0.65f, 0.29f);
+                _toastText.raycastTarget = false;
+                var trt = tgo.GetComponent<RectTransform>();
+                trt.anchorMin = Vector2.zero;
+                trt.anchorMax = Vector2.one;
+                trt.offsetMin = new Vector2(12f, 4f);
+                trt.offsetMax = new Vector2(-12f, -4f);
+            }
+            _toastText.text = "Wilayah terkunci: " + regionName +
+                " — buka region ini dulu untuk membangun.";
+            _toastRoot.SetActive(true);
+            _toastRoot.transform.SetAsLastSibling();
+            _toastUntil = Time.unscaledTime + 2.6f;
         }
 
         static bool IsOverUI(int fingerId)

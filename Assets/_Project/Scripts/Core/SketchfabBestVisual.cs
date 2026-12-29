@@ -95,14 +95,23 @@ namespace GameTycoon.Core
                 if (Application.isPlaying) Destroy(c);
                 else DestroyImmediate(c);
             }
-            MuteRoofColors(go);
+            MuteRoofColors(go, res);
             Placed++;
             return go;
         }
 
-        static void MuteRoofColors(GameObject go)
+        /// <summary>Patch14: redam atap. Nama material/objek
+        /// mengandung roof/atap/genteng/tile/telha/terra/teja
+        /// -> clone cache _BaseColor (0.68,0.61,0.57,1),
+        /// _Smoothness 0.12. Prefab italian/house_oil tanpa
+        /// nama atap khusus -> tint lembut (0.84,0.81,0.78),
+        /// _Smoothness 0.14. Sisanya: redam oranye jenuh lama.</summary>
+        static void MuteRoofColors(GameObject go, string res = "")
         {
             if (go == null) return;
+            bool softTint = res == "italian" || res == "house_oil";
+            string[] roofWords = { "roof", "atap", "genteng",
+                "tile", "telha", "terra", "teja" };
             foreach (var r in go.GetComponentsInChildren<Renderer>(true))
             {
                 var mats = r.sharedMaterials;
@@ -111,22 +120,50 @@ namespace GameTycoon.Core
                 {
                     var m = mats[i];
                     if (m == null || !m.HasProperty("_BaseColor")) continue;
+                    string mn = m.name.ToLowerInvariant();
+                    string on = r.gameObject.name.ToLowerInvariant();
+                    bool isRoof = false;
+                    foreach (var w in roofWords)
+                        if (mn.Contains(w) || on.Contains(w))
+                            isRoof = true;
                     Color bc = m.GetColor("_BaseColor");
-                    float mx = Mathf.Max(bc.r, Mathf.Max(bc.g, bc.b));
-                    float mn = Mathf.Min(bc.r, Mathf.Min(bc.g, bc.b));
-                    float sat = mx - mn;
-                    bool isBrightRoof = sat > 0.28f && bc.r > 0.55f && bc.g < 0.65f && bc.b < 0.45f;
-                    if (!isBrightRoof) continue;
-                    string key = "SFMuted_" + m.name;
-                    if (!s_mutedMats.TryGetValue(key, out var clone) || clone == null)
+                    string key; Color target; float smooth;
+                    if (isRoof)
+                    {
+                        key = "P14Roof_" + m.name;
+                        target = new Color(0.68f, 0.61f, 0.57f, 1f);
+                        smooth = 0.12f;
+                    }
+                    else if (softTint)
+                    {
+                        key = "P14Soft_" + m.name;
+                        target = new Color(0.84f, 0.81f, 0.78f, bc.a);
+                        smooth = 0.14f;
+                    }
+                    else
+                    {
+                        float mx = Mathf.Max(bc.r,
+                            Mathf.Max(bc.g, bc.b));
+                        float mn2 = Mathf.Min(bc.r,
+                            Mathf.Min(bc.g, bc.b));
+                        bool bright = mx - mn2 > 0.28f &&
+                            bc.r > 0.55f && bc.g < 0.65f &&
+                            bc.b < 0.45f;
+                        if (!bright) continue;
+                        key = "SFMuted_" + m.name;
+                        float grey = (bc.r + bc.g + bc.b) / 3f;
+                        target = Color.Lerp(bc, new Color(grey,
+                            grey, grey, bc.a), 0.42f) * 0.84f;
+                        target.a = bc.a;
+                        smooth = 0.14f;
+                    }
+                    if (!s_mutedMats.TryGetValue(key, out var clone)
+                        || clone == null)
                     {
                         clone = new Material(m) { name = key };
-                        float grey = (bc.r + bc.g + bc.b) / 3f;
-                        Color toned = Color.Lerp(bc, new Color(grey, grey, grey, bc.a), 0.42f) * 0.84f;
-                        toned.a = bc.a;
-                        clone.SetColor("_BaseColor", toned);
+                        clone.SetColor("_BaseColor", target);
                         if (clone.HasProperty("_Smoothness"))
-                            clone.SetFloat("_Smoothness", 0.14f);
+                            clone.SetFloat("_Smoothness", smooth);
                         clone.enableInstancing = true;
                         s_mutedMats[key] = clone;
                     }
@@ -340,26 +377,39 @@ namespace GameTycoon.Core
         // bawaan model tidak terbaca potongan terrain.
         void Plaza(float cx, float cz, float w, float d, string name)
         {
-            var mat = new Material(Shader.Find("Universal Render Pipeline/Lit"))
-                { name = "Mat_SFPlazaDirt" };
-            var dirtTex = Resources.Load<Material>("Prompt12/Mat_P12_DirtRoad");
-            if (dirtTex != null && dirtTex.HasProperty("_BaseMap") && dirtTex.GetTexture("_BaseMap") != null)
+            // Patch14: matH & matV terpisah, mainTextureScale
+            // sesuai ukuran jalur masing-masing (tidak melar).
+            Material MakePlazaMat(string matName, float sx, float sz)
             {
-                mat.SetTexture("_BaseMap", dirtTex.GetTexture("_BaseMap"));
-                mat.mainTextureScale = new Vector2(w / 14f, d / 14f);
+                var mat = new Material(Shader.Find(
+                    "Universal Render Pipeline/Lit"))
+                    { name = matName };
+                var dirtTex = Resources.Load<Material>(
+                    "Prompt12/Mat_P12_DirtRoad");
+                if (dirtTex != null && dirtTex.HasProperty("_BaseMap")
+                    && dirtTex.GetTexture("_BaseMap") != null)
+                {
+                    mat.SetTexture("_BaseMap",
+                        dirtTex.GetTexture("_BaseMap"));
+                    mat.mainTextureScale = new Vector2(sx, sz);
+                }
+                mat.SetColor("_BaseColor",
+                    new Color(0.68f, 0.62f, 0.52f, 1f));
+                mat.SetFloat("_Smoothness", 0.08f);
+                mat.enableInstancing = true;
+                return mat;
             }
-            mat.SetColor("_BaseColor", new Color(0.68f, 0.62f, 0.52f, 1f));
-            mat.SetFloat("_Smoothness", 0.08f);
-            mat.enableInstancing = true;
-
+            var matH = MakePlazaMat("Mat_SFPlazaDirtH",
+                w / 14f, 10.5f / 14f);
+            var matV = MakePlazaMat("Mat_SFPlazaDirtV",
+                10.5f / 14f, d / 14f);
             float y = Prompt12VisualFinal.Height12(cx, cz);
-            // Dua jalur dibedakan tinggi 0.02m agar nol z-fighting, rata dengan tanah.
             Prim(PrimitiveType.Cube, name,
                 new Vector3(cx, y + 0.02f, cz), 0f,
-                new Vector3(w, 0.05f, 10.5f), mat);
+                new Vector3(w, 0.05f, 10.5f), matH);
             Prim(PrimitiveType.Cube, name + "_Silang",
                 new Vector3(cx, y + 0.04f, cz), 0f,
-                new Vector3(10.5f, 0.05f, d), mat);
+                new Vector3(10.5f, 0.05f, d), matV);
         }
 
         // Singkirkan pohon individu yang overlap bangunan
@@ -383,29 +433,22 @@ namespace GameTycoon.Core
         }
 
 
-        // Pagar batu rendah keliling alas San Vicente agar
-        // tepi potongan terrain model tersamar halaman gereja.
-        void FenceChurch(float cx, float cz)
+        /// <summary>Patch14: kaktus skip bila <22 dari jalan
+        /// raya NS/EW atau sungai berkelok.</summary>
+        static bool ClearCactus(float x, float z)
         {
-            var batu = HdMat("Mat_Beton");
-            Material curb = batu;
-            if (batu != null)
-            {
-                curb = new Material(batu) { name = "Mat_SFCurbAdobe" };
-                curb.SetColor("_BaseColor", new Color(0.62f, 0.56f, 0.46f, 1f));
-                if (curb.HasProperty("_Smoothness"))
-                    curb.SetFloat("_Smoothness", 0.10f);
-            }
-            float y = Prompt12VisualFinal.Height12(cx, cz);
-            foreach (float sgn in new[] { -1f, 1f })
-            {
-                Prim(PrimitiveType.Cube, "PagarGereja",
-                    new Vector3(cx, y + 0.34f, cz + sgn * 18f),
-                    0f, new Vector3(48f, 0.68f, 0.7f), curb);
-                Prim(PrimitiveType.Cube, "PagarGereja",
-                    new Vector3(cx + sgn * 24f, y + 0.34f, cz),
-                    0f, new Vector3(0.7f, 0.68f, 36f), curb);
-            }
+            float dHwy = Mathf.Min(
+                Mathf.Abs(x - ContinuousMapMexico.HighwayNsX(z)),
+                Mathf.Min(
+                    Mathf.Abs(z -
+                        ContinuousMapMexico.HighwayEwNorthZ(x)),
+                    Mathf.Abs(z -
+                        ContinuousMapMexico.HighwayEwSouthZ(x))));
+            if (dHwy < 22f) return false;
+            float dRiver = Mathf.Min(
+                Mathf.Abs(z - Prompt12VisualFinal.RiverZMeander(true, x)),
+                Mathf.Abs(z - Prompt12VisualFinal.RiverZMeander(false, x)));
+            return dRiver >= 22f;
         }
 
         public void Apply()
@@ -466,11 +509,10 @@ namespace GameTycoon.Core
                     Spawn(cull.transform, "italian",
                           "SF_DetailItalian", baseX + 26f,
                           baseZ - 2f, 180f, 1f);
-                    FenceChurch(baseX - 28f, baseZ + 34f);
                     var ch = Spawn(cull.transform, "san_vicente",
                           "SF_DetailGereja", baseX - 28f,
                           baseZ + 34f, 180f, 1f);
-                    if (ch != null) ch.transform.position += Vector3.down * 0.55f;
+                    if (ch != null) ch.transform.position += Vector3.down * 0.72f;
                     var ind = Spawn(cull.transform, "industrial",
                           "SF_DetailIndustrial", baseX + 18f,
                           baseZ + 34f, 270f, 1f);
@@ -492,8 +534,7 @@ namespace GameTycoon.Core
                     if (detailRot[i % detailRot.Length] ==
                         "san_vicente")
                     {
-                        FenceChurch(baseX, baseZ);
-                        if (det != null) det.transform.position += Vector3.down * 0.55f;
+                        if (det != null) det.transform.position += Vector3.down * 0.72f;
                     }
                     ClearTrees(baseX - 16f, baseZ, 54f);
                 }
@@ -516,12 +557,14 @@ namespace GameTycoon.Core
                 // detail terbaca dari kamera isometrik.
                 if (i == 0 || i == 1 || i == 2 || i == 6)
                 {
-                    Spawn(cull.transform, "cactus_pack",
-                          "SF_KaktusRumah_" + i + "_a",
-                          baseX - 52f, baseZ + 34f, 40f, 1.15f);
-                    Spawn(cull.transform, "cactus_pack",
-                          "SF_KaktusRumah_" + i + "_b",
-                          baseX + 48f, baseZ - 22f, 160f, 1.0f);
+                    if (ClearCactus(baseX - 52f, baseZ + 34f))
+                        Spawn(cull.transform, "cactus_pack",
+                              "SF_KaktusRumah_" + i + "_a",
+                              baseX - 52f, baseZ + 34f, 40f, 1.15f);
+                    if (ClearCactus(baseX + 48f, baseZ - 22f))
+                        Spawn(cull.transform, "cactus_pack",
+                              "SF_KaktusRumah_" + i + "_b",
+                              baseX + 48f, baseZ - 22f, 160f, 1.0f);
                 }
                 if (i % 2 == 0)
                 {
@@ -559,6 +602,7 @@ namespace GameTycoon.Core
                     if (Mathf.Abs(x - Centers[i].x) < 55f &&
                         Mathf.Abs(z - Centers[i].y) < 55f)
                         continue;
+                    if (!ClearCactus(x, z)) continue;
                     // Low poly cactus pack alex-toma ditolak:
                     // warna neon polos tanpa tekstur (burik
                     // di foto QA), hanya Cactus Pack detail.

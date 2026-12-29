@@ -92,6 +92,13 @@ namespace GameTycoon.Camera
 
         void Awake()
         {
+            // Patch14 kamera pembuka: Gameplay/Career mulai
+            // fokus dekat Valle Inicial (wilayah pemain penuh
+            // di layar), bukan zoom out 10 region. Hanya bila
+            // target/zoom masih default scene.
+            if (target == Vector3.zero)
+                target = new Vector3(-150f, 0f, 10f);
+            if (zoom < 60f) zoom = 165f;
             _desiredTarget = _curTarget = ClampTarget(target);
             _desiredYaw = _curYaw = yaw;
             _desiredZoom = _curZoom = Mathf.Clamp(zoom, minZoom, maxZoom);
