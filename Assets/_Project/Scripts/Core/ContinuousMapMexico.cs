@@ -77,7 +77,7 @@ namespace GameTycoon.Core
         Mesh _box, _cyl, _ball, _cone;
         readonly List<Renderer> _borderRenderers =
             new List<Renderer>();
-        readonly List<Renderer> _tintRenderers =
+        readonly List<Renderer> _ribbonRenderers =
             new List<Renderer>();
         readonly List<GameObject> _barriers = new List<GameObject>();
         string _stateSig = "";
@@ -257,17 +257,19 @@ namespace GameTycoon.Core
                      new Color(0.80f, 0.26f, 0.20f), 0.3f, 0f, true),
         };
 
-        Material TintMat(int state) => state switch
+        // Patch15 1B: bukan tint full-region (overdraw),
+        // hanya ribbon tipis di dalam border, alpha 0,08.
+        Material RibbonMat(int state) => state switch
         {
-            0 => Mat("Mat_TintPemain",
+            0 => Mat("Mat_RibbonBatasPemain",
                      new Color(0.16f, 0.78f, 0.55f),
-                     0.1f, 0f, false, 0.045f),
-            1 => Mat("Mat_TintSiapBeli",
+                     0.1f, 0f, false, 0.08f),
+            1 => Mat("Mat_RibbonBatasSiapBeli",
                      new Color(0.98f, 0.78f, 0.18f),
-                     0.1f, 0f, false, 0.04f),
-            _ => Mat("Mat_TintRival",
+                     0.1f, 0f, false, 0.08f),
+            _ => Mat("Mat_RibbonBatasRival",
                      new Color(0.88f, 0.24f, 0.18f),
-                     0.1f, 0f, false, 0.05f),
+                     0.1f, 0f, false, 0.08f),
         };
 
         // --------------------------------------------------- apply
@@ -335,6 +337,22 @@ namespace GameTycoon.Core
 
         void HideSquareMarkers()
         {
+            // Patch15 1B: rangka kotak lama di borderRoot region
+            // disembunyikan di sini (dulu tugas
+            // BiomeMexico.RestyleBorders yang kini tidak
+            // dipanggil); batas organik + ribbon menggantikannya,
+            // jadi border tidak dobel. API TerritoryManager
+            // hanya dibaca, tidak diubah.
+            var mgr = FindFirstObjectByType<TerritoryManager>();
+            if (mgr != null && mgr.regions != null)
+                foreach (var region in mgr.regions)
+                {
+                    if (region.borderRoot == null) continue;
+                    foreach (Transform ch in
+                             region.borderRoot.transform)
+                        if (ch.gameObject.activeSelf)
+                            ch.gameObject.SetActive(false);
+                }
             foreach (var t in FindObjectsByType<Transform>(
                          FindObjectsInactive.Include,
                          FindObjectsSortMode.None))
@@ -427,31 +445,50 @@ namespace GameTycoon.Core
                 r.receiveShadows = false;
                 _borderRenderers.Add(r);
 
-                // Tint kepemilikan sangat halus di dalam batas.
+                // Patch15 1B: ribbon tipis (lebar 7 m) tepat di
+                // dalam border menggantikan TintOrganik
+                // full-region; tidak ada bidang transparan luas.
                 var tb = new MeshBuilder();
-                Vector3 center = new Vector3(Centers[i].x,
-                    HeightAt(Centers[i].x, Centers[i].y) + 0.16f,
-                    Centers[i].y);
-                const int M = 72;
+                const int M = 144;
+                const float ribbonW = 7f;
+                Vector2 cen = Centers[i];
+                Vector3 Outer(int k)
+                {
+                    Vector2 q = BorderPoint(i, k / (float)M *
+                                            Mathf.PI * 2f);
+                    return new Vector3(q.x,
+                        HeightAt(q.x, q.y) + 0.18f, q.y);
+                }
+                Vector3 Inner(int k)
+                {
+                    Vector2 q = BorderPoint(i, k / (float)M *
+                                            Mathf.PI * 2f);
+                    Vector2 inw = (cen - q).normalized * ribbonW;
+                    Vector2 r = q + inw;
+                    return new Vector3(r.x,
+                        HeightAt(r.x, r.y) + 0.18f, r.y);
+                }
                 for (int k = 0; k < M; k++)
                 {
-                    Vector2 a = BorderPoint(i, k / (float)M *
-                                            Mathf.PI * 2f);
-                    Vector2 b = BorderPoint(i, (k + 1) / (float)M *
-                                            Mathf.PI * 2f);
-                    tb.AddTri(center,
-                        new Vector3(a.x, HeightAt(a.x, a.y) + 0.16f, a.y),
-                        new Vector3(b.x, HeightAt(b.x, b.y) + 0.16f, b.y));
+                    Vector3 oa = Outer(k), ob = Outer(k + 1);
+                    Vector3 mid = (oa + ob) * 0.5f;
+                    if (NearHighway(mid.x, mid.z, 9f)) continue;
+                    if (Mathf.Abs(mid.z - RiverNorthZ(mid.x)) < 13f ||
+                        Mathf.Abs(mid.z - RiverSouthZ(mid.x)) < 13f)
+                        continue;
+                    Vector3 ia = Inner(k), ib = Inner(k + 1);
+                    tb.AddTri(oa, ia, ob);
+                    tb.AddTri(ob, ia, ib);
                 }
-                var tgo = new GameObject("TintOrganik_" + i);
+                var tgo = new GameObject("RibbonBatas_" + i);
                 tgo.transform.SetParent(holder.transform, false);
                 tgo.AddComponent<MeshFilter>().sharedMesh =
-                    tb.ToMesh("TintOrganik" + i);
+                    tb.ToMesh("RibbonBatas" + i);
                 var tr = tgo.AddComponent<MeshRenderer>();
-                tr.sharedMaterial = TintMat(2);
+                tr.sharedMaterial = RibbonMat(2);
                 tr.shadowCastingMode = ShadowCastingMode.Off;
                 tr.receiveShadows = false;
-                _tintRenderers.Add(tr);
+                _ribbonRenderers.Add(tr);
             }
         }
 
@@ -494,10 +531,10 @@ namespace GameTycoon.Core
                     _borderRenderers[i] != null)
                     _borderRenderers[i].sharedMaterial =
                         BorderMat(states[i]);
-                if (i < _tintRenderers.Count &&
-                    _tintRenderers[i] != null)
-                    _tintRenderers[i].sharedMaterial =
-                        TintMat(states[i]);
+                if (i < _ribbonRenderers.Count &&
+                    _ribbonRenderers[i] != null)
+                    _ribbonRenderers[i].sharedMaterial =
+                        RibbonMat(states[i]);
                 if (i < _barriers.Count && _barriers[i] != null)
                     _barriers[i].SetActive(states[i] != 0);
             }
@@ -1470,7 +1507,6 @@ namespace GameTycoon.Core
             public Transform root;
             public int route;
             public float dist, speed, dir;
-            public Renderer[] renderers;
             public Material lightA, lightB;
             public bool emergency;
         }
@@ -1554,6 +1590,23 @@ namespace GameTycoon.Core
                 _ => Mat("Mat_BodiSipil" + (idx % carCols.Length),
                     carCols[idx % carCols.Length], 0.22f),
             };
+            // Patch15 1B: bodi/kabin/bak/kap/lampu statis/roda
+            // digabung jadi 1 mesh per kendaraan (submesh per
+            // material agar warna + emissive lampu tetap utuh).
+            // Lampu darurat tetap 2 renderer emissive terpisah.
+            var builders = new List<KeyValuePair<Material,
+                MeshBuilder>>();
+            MeshBuilder B(Material m)
+            {
+                foreach (var kv in builders)
+                    if (kv.Key == m) return kv.Value;
+                var nb = new MeshBuilder();
+                builders.Add(new KeyValuePair<Material,
+                    MeshBuilder>(m, nb));
+                return nb;
+            }
+            void Kotak(Material m, Vector3 pos, Vector3 size) =>
+                B(m).AddBox(pos, size, 0f);
             float len = kind == "truk" || kind == "pemadam"
                 ? 8.6f : 4.9f;
             float wid = kind == "truk" || kind == "pemadam"
@@ -1561,54 +1614,44 @@ namespace GameTycoon.Core
             if (kind == "truk" || kind == "pemadam")
             {
                 // Kabin depan + bak/box belakang.
-                Part(go.transform, _box, "KabinNpc",
-                    new Vector3(0f, 1.55f, len * 0.32f),
-                    new Vector3(wid, 2.1f, 2.6f), body);
-                Part(go.transform, _box, "KacaNpc",
+                Kotak(body, new Vector3(0f, 1.55f, len * 0.32f),
+                    new Vector3(wid, 2.1f, 2.6f));
+                Kotak(glass,
                     new Vector3(0f, 1.95f, len * 0.32f + 1.05f),
-                    new Vector3(wid - 0.5f, 1.0f, 0.7f), glass);
-                Part(go.transform, _box, "BakNpc",
-                    new Vector3(0f, 1.95f, -len * 0.16f),
-                    new Vector3(wid + 0.15f, 2.9f, len * 0.62f),
-                    kind == "pemadam"
+                    new Vector3(wid - 0.5f, 1.0f, 0.7f));
+                Kotak(kind == "pemadam"
                         ? Mat("Mat_BakPemadam",
                             new Color(0.74f, 0.30f, 0.24f), 0.2f)
                         : Mat("Mat_BoksTruk",
-                            new Color(0.86f, 0.84f, 0.78f), 0.16f));
+                            new Color(0.86f, 0.84f, 0.78f), 0.16f),
+                    new Vector3(0f, 1.95f, -len * 0.16f),
+                    new Vector3(wid + 0.15f, 2.9f, len * 0.62f));
                 if (kind == "pemadam")
                 {
                     // Tangga di atap + strip putih.
-                    Part(go.transform, _box, "TanggaPemadam",
+                    Kotak(chrome,
                         new Vector3(0f, 3.65f, -len * 0.16f),
-                        new Vector3(0.9f, 0.28f, len * 0.66f),
-                        chrome);
-                    Part(go.transform, _box, "StripPemadam",
+                        new Vector3(0.9f, 0.28f, len * 0.66f));
+                    Kotak(Mat("Mat_StripPutih",
+                            new Color(0.92f, 0.90f, 0.84f), 0.2f),
                         new Vector3(0f, 1.5f, -len * 0.16f),
-                        new Vector3(wid + 0.22f, 0.5f, len * 0.62f),
-                        Mat("Mat_StripPutih",
-                            new Color(0.92f, 0.90f, 0.84f), 0.2f));
+                        new Vector3(wid + 0.22f, 0.5f, len * 0.62f));
                 }
             }
             else
             {
-                Part(go.transform, _box, "BodiNpc",
-                    new Vector3(0f, 0.85f, 0f),
-                    new Vector3(wid, 1.05f, len), body);
-                Part(go.transform, _box, "KabinNpc",
-                    new Vector3(0f, 1.62f, -0.25f),
-                    new Vector3(wid - 0.45f, 0.85f, len * 0.48f),
-                    glass);
-                Part(go.transform, _box, "AtapNpc",
-                    new Vector3(0f, 2.08f, -0.25f),
-                    new Vector3(wid - 0.55f, 0.16f, len * 0.44f),
-                    body);
+                Kotak(body, new Vector3(0f, 0.85f, 0f),
+                    new Vector3(wid, 1.05f, len));
+                Kotak(glass, new Vector3(0f, 1.62f, -0.25f),
+                    new Vector3(wid - 0.45f, 0.85f, len * 0.48f));
+                Kotak(body, new Vector3(0f, 2.08f, -0.25f),
+                    new Vector3(wid - 0.55f, 0.16f, len * 0.44f));
                 if (kind == "polisi")
                 {
-                    Part(go.transform, _box, "StripPolisi",
+                    Kotak(Mat("Mat_StripPolisi",
+                            new Color(0.14f, 0.16f, 0.22f), 0.2f),
                         new Vector3(0f, 0.95f, 0f),
-                        new Vector3(wid + 0.08f, 0.42f, len * 0.8f),
-                        Mat("Mat_StripPolisi",
-                            new Color(0.14f, 0.16f, 0.22f), 0.2f));
+                        new Vector3(wid + 0.08f, 0.42f, len * 0.8f));
                 }
             }
             // Lampu depan/belakang.
@@ -1618,14 +1661,12 @@ namespace GameTycoon.Core
                 new Color(0.80f, 0.16f, 0.12f), 0.3f, 0f, true);
             foreach (float sx in new[] { -1f, 1f })
             {
-                Part(go.transform, _box, "LampuDepanNpc",
-                    new Vector3(sx * wid * 0.34f, 0.95f,
+                Kotak(head, new Vector3(sx * wid * 0.34f, 0.95f,
                                 len * 0.5f + 0.04f),
-                    new Vector3(0.55f, 0.32f, 0.12f), head);
-                Part(go.transform, _box, "LampuBelakangNpc",
-                    new Vector3(sx * wid * 0.34f, 0.95f,
+                    new Vector3(0.55f, 0.32f, 0.12f));
+                Kotak(tail, new Vector3(sx * wid * 0.34f, 0.95f,
                                 -len * 0.5f - 0.04f),
-                    new Vector3(0.55f, 0.32f, 0.12f), tail);
+                    new Vector3(0.55f, 0.32f, 0.12f));
             }
             // Light bar darurat berkedip.
             if (v.emergency)
@@ -1660,16 +1701,44 @@ namespace GameTycoon.Core
                 ? 0.62f : 0.46f;
             foreach (float sx in new[] { -1f, 1f })
             foreach (float sz in new[] { -1f, 1f })
-            {
-                var wheel = Part(go.transform, _cyl, "RodaNpc",
+                B(tire).AddWheel(
                     new Vector3(sx * (wid * 0.5f - 0.1f), wheelR,
                                 sz * len * 0.34f),
-                    new Vector3(wheelR * 2f, 0.34f, wheelR * 2f),
-                    tire);
-                wheel.transform.rotation =
-                    Quaternion.Euler(0f, 0f, 90f);
+                    wheelR, 0.34f);
+            // Satu mesh gabungan, submesh per material.
+            var verts = new List<Vector3>();
+            var uvs = new List<Vector2>();
+            var mats = new Material[builders.Count];
+            var mesh = new Mesh
+                { name = "BodiGabungan_" + kind + idx };
+            for (int i = 0; i < builders.Count; i++)
+            {
+                mats[i] = builders[i].Key;
+                verts.AddRange(builders[i].Value.Verts);
+                uvs.AddRange(builders[i].Value.Uvs);
             }
-            v.renderers = go.GetComponentsInChildren<Renderer>();
+            mesh.SetVertices(verts);
+            mesh.SetUVs(0, uvs);
+            mesh.subMeshCount = builders.Count;
+            int offset = 0;
+            for (int i = 0; i < builders.Count; i++)
+            {
+                int n = builders[i].Value.Verts.Count;
+                var tris = new int[n];
+                for (int k = 0; k < n; k++) tris[k] = offset + k;
+                mesh.SetTriangles(tris, i);
+                offset += n;
+            }
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+            var bodyGo = new GameObject(
+                "BodiGabungan_" + kind + idx);
+            bodyGo.transform.SetParent(go.transform, false);
+            bodyGo.AddComponent<MeshFilter>().sharedMesh = mesh;
+            var br = bodyGo.AddComponent<MeshRenderer>();
+            br.sharedMaterials = mats;
+            br.shadowCastingMode = ShadowCastingMode.On;
+            br.receiveShadows = true;
             return v;
         }
 
@@ -1741,11 +1810,12 @@ namespace GameTycoon.Core
                 }
                 if (cullNow)
                 {
+                    // Patch15 1B: SetActive root, bukan loop
+                    // renderer.enabled per bagian kendaraan.
                     float dx = p.x - focus.x, dz = p.z - focus.z;
                     bool show = dx * dx + dz * dz < 720f * 720f;
-                    foreach (var r in v.renderers)
-                        if (r != null && r.enabled != show)
-                            r.enabled = show;
+                    if (v.root.gameObject.activeSelf != show)
+                        v.root.gameObject.SetActive(show);
                 }
             }
         }
@@ -1778,8 +1848,7 @@ namespace GameTycoon.Core
             }
             TickTraffic(0.01f);
             foreach (var v in _vehicles)
-                foreach (var r in v.renderers)
-                    if (r != null) r.enabled = true;
+                v.root.gameObject.SetActive(true);
         }
 
         // ------------------------------------------- primitif mesh
@@ -1895,6 +1964,8 @@ namespace GameTycoon.Core
         {
             readonly List<Vector3> _v = new List<Vector3>();
             readonly List<Vector2> _uv = new List<Vector2>();
+            public List<Vector3> Verts => _v;
+            public List<Vector2> Uvs => _uv;
 
             public Mesh ToMesh(string name)
             {
@@ -2060,6 +2131,28 @@ namespace GameTycoon.Core
                         Tri(pts[rI][s2], pts[rI + 1][s],
                             pts[rI + 1][s2]);
                     }
+            }
+
+            /// Roda: silinder sumbu X (lebar sepanjang X).
+            public void AddWheel(Vector3 center, float radius,
+                                 float width)
+            {
+                const int seg = 10;
+                Vector3 lc = center - Vector3.right * width * 0.5f;
+                Vector3 rc = center + Vector3.right * width * 0.5f;
+                for (int i = 0; i < seg; i++)
+                {
+                    float a0 = i / (float)seg * Mathf.PI * 2f;
+                    float a1 = (i + 1) / (float)seg * Mathf.PI * 2f;
+                    var d0 = new Vector3(0f, Mathf.Cos(a0),
+                                         Mathf.Sin(a0)) * radius;
+                    var d1 = new Vector3(0f, Mathf.Cos(a1),
+                                         Mathf.Sin(a1)) * radius;
+                    Tri(lc + d0, rc + d0, lc + d1);
+                    Tri(lc + d1, rc + d0, rc + d1);
+                    Tri(lc, lc + d1, lc + d0);
+                    Tri(rc, rc + d0, rc + d1);
+                }
             }
 
             /// <summary>Quad decal di permukaan tanah a->b.</summary>

@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -47,6 +48,7 @@ namespace GameTycoon.Core
         };
 
         bool _applied;
+        bool _started, _paintPending, _painted;
         readonly Dictionary<string, Material> _mats =
             new Dictionary<string, Material>();
         Mesh _ball, _cone, _cyl, _box;
@@ -72,6 +74,14 @@ namespace GameTycoon.Core
         {
             Instance = this;
             Apply();
+        }
+
+        void Start()
+        {
+            _started = true;
+            // Patch15 1A: cat terrain dari Start via coroutine
+            // (yield antar baris) agar Awake tidak freeze.
+            if (_paintPending) StartCoroutine(PaintTerrainCo());
         }
 
         void OnDestroy()
@@ -179,14 +189,18 @@ namespace GameTycoon.Core
             root.transform.SetParent(transform, false);
             bool main = SceneManager.GetActiveScene().name == "Main";
             int mesas = ReplaceMesas(root.transform);
-            int veg = 0, borders = 0;
+            int dermaga = 0;
             if (main)
             {
-                PaintTerrain();
+                SchedulePaintTerrain();
                 BuildCoast(root.transform);
-                borders = RestyleBorders();
-                veg = Vegetation(root.transform);
-                PortDetail(root.transform);
+                // Patch15 1A dedup: Vegetation() + RestyleBorders()
+                // TIDAK dipanggil lagi. Pohon ditangani
+                // ContinuousMapMexico.BuildForest()/AddTree()
+                // (mesh gabungan 4 bioma), batas region ditangani
+                // BuildOrganicBorders() + HideSquareMarkers().
+                // Method lama dibiarkan tidak terpanggil.
+                dermaga = PortDetail(root.transform);
                 TidyExportBlocks();
             }
             var culling = FindFirstObjectByType<PropCullingManager>();
@@ -195,18 +209,35 @@ namespace GameTycoon.Core
             Debug.Log("BIOMA_MEXICO scene=" +
                       SceneManager.GetActiveScene().name +
                       " mesaFaceted=" + mesas +
-                      " vegetasi=" + veg +
-                      " borderPutus=" + borders);
+                      " vegetasi=0(dedup)" +
+                      " borderPutus=0(dedup)" +
+                      " dermagaRenderer=" + dermaga);
         }
 
         // ------------------------------------------------ terrain bioma
-        void PaintTerrain()
+        void SchedulePaintTerrain()
         {
+            if (_painted || _paintPending) return;
+            if (!Application.isPlaying)
+            {
+                // Foto QA edit-mode: coroutine tidak jalan,
+                // selesaikan sinkron agar frame final ter-cat.
+                var it = PaintTerrainCo();
+                while (it.MoveNext()) { }
+            }
+            else if (_started) StartCoroutine(PaintTerrainCo());
+            else _paintPending = true; // dijalankan Start()
+        }
+
+        IEnumerator PaintTerrainCo()
+        {
+            _paintPending = false;
             var ground = GameObject.Find("Ground");
-            if (ground == null) return;
+            if (ground == null) yield break;
             var renderer = ground.GetComponent<Renderer>();
-            if (renderer == null) return;
-            const int S = 1024;
+            if (renderer == null) yield break;
+            // Patch15 1A: 1024 -> 512 (normal/bump dipertahankan).
+            const int S = 512;
             var tex = new Texture2D(S, S, TextureFormat.RGB24, true)
             {
                 name = "BiomaMexicoTerrain",
@@ -223,6 +254,7 @@ namespace GameTycoon.Core
                     float x = -600f + 1200f * i / (S - 1);
                     px[j * S + i] = TerrainColor(x, z);
                 }
+                yield return null; // anti-freeze antar baris
             }
             tex.SetPixels(px);
             tex.Apply(true);
@@ -239,6 +271,7 @@ namespace GameTycoon.Core
             mat.SetFloat("_Smoothness", 0.04f);
             mat.enableInstancing = true;
             renderer.sharedMaterial = mat;
+            _painted = true;
         }
 
         static float Hash(float a, float b)
@@ -322,15 +355,10 @@ namespace GameTycoon.Core
         }
 
         // ------------------------------------------------ pantai berkelok
-        float GroundY(float x, float z)
-        {
-            var hits = Physics.RaycastAll(
-                new Vector3(x, 220f, z), Vector3.down, 440f);
-            foreach (var h in hits)
-                if (h.collider.gameObject.name == "Ground")
-                    return h.point.y;
-            return 0f;
-        }
+        // Patch15 1A: tanpa raycast per titik; rumus tinggi
+        // terrain yang sama dipakai ContinuousMapMexico.
+        float GroundY(float x, float z) =>
+            ContinuousMapMexico.HeightAt(x, z);
 
         void BuildCoast(Transform root)
         {
@@ -764,7 +792,7 @@ namespace GameTycoon.Core
         }
 
         // ------------------------------------------------ pelabuhan & blok
-        void PortDetail(Transform root)
+        int PortDetail(Transform root)
         {
             // Sembunyikan crane kuning primitif lama.
             foreach (var t in FindObjectsByType<Transform>(
@@ -805,18 +833,217 @@ namespace GameTycoon.Core
                     t.localScale *= 0.82f;
                     t.position += new Vector3(-10f, 0f, 0f);
                 }
-            TrussCrane(root, new Vector3(-540f, 0f, 2f));
-            // Tumpukan kontainer berusuk rapi di dermaga.
+            // Patch15 1A: TrussCrane()/Container() per rusuk
+            // (~250 GameObject) diganti mesh gabungan per
+            // material: baja, baja gelap, kaca, rusuk, dan
+            // 4 warna kontainer = maks 8 renderer dermaga+crane.
+            // Geometri/posisi sama persis versi lama.
+            return BuildPortCombined(root);
+        }
+
+        int BuildPortCombined(Transform root)
+        {
+            var steel = TintClone("Mat_Metal", "Mat_BajaCrane",
+                new Color(0.74f, 0.56f, 0.36f));
+            steel.SetFloat("_Metallic", 0.65f);
+            steel.SetFloat("_Smoothness", 0.45f);
+            var dark = ColorMat("Mat_BajaGelap",
+                new Color(0.22f, 0.24f, 0.27f), 0.45f, 0.7f);
+            var glass = Mat("Mat_Kaca") ??
+                ColorMat("Mat_KacaCrane", new Color(0.2f, 0.45f, 0.55f),
+                    0.85f, 0.2f);
+            var rib = ColorMat("Mat_RusukKontainer",
+                new Color(0.25f, 0.27f, 0.30f), 0.4f, 0.5f);
             var cols = new[]
             {
                 Mat("Mat_KontainerMerah"), Mat("Mat_KontainerBiru"),
                 Mat("Mat_KontainerHijau"), Mat("Mat_KontainerKuning"),
             };
-            for (int i = 0; i < 6; i++)
+            var builders = new Dictionary<Material, PortMesh>();
+            PortMesh B(Material m)
             {
-                var pos = new Vector3(-518f + (i % 3) * 12.5f,
-                    1.7f + (i / 3) * 3.3f, 20f);
-                Container(root, pos, cols[i % 4], 0f);
+                if (m == null) m = dark;
+                if (!builders.TryGetValue(m, out var b))
+                    builders[m] = b = new PortMesh();
+                return b;
+            }
+            Vector3 o = new Vector3(-540f, 0f, 2f); // basis crane
+            // 4 kaki rangka + palang silang diagonal.
+            foreach (Vector2 c in new[]
+            {
+                new Vector2(-6f, -7f), new Vector2(6f, -7f),
+                new Vector2(-6f, 7f), new Vector2(6f, 7f),
+            })
+                B(steel).Box(o + new Vector3(c.x, 11f, c.y),
+                    new Vector3(0.85f, 22f, 0.85f));
+            for (int lvl = 0; lvl < 3; lvl++)
+            {
+                float y = 4f + lvl * 7f;
+                B(dark).Beam(o + new Vector3(-6f, y, -7f),
+                    o + new Vector3(6f, y + 6.4f, -7f), 0.34f);
+                B(dark).Beam(o + new Vector3(6f, y, -7f),
+                    o + new Vector3(-6f, y + 6.4f, -7f), 0.34f);
+                B(dark).Beam(o + new Vector3(-6f, y, 7f),
+                    o + new Vector3(6f, y + 6.4f, 7f), 0.34f);
+                B(dark).Beam(o + new Vector3(6f, y, 7f),
+                    o + new Vector3(-6f, y + 6.4f, 7f), 0.34f);
+                B(dark).Beam(o + new Vector3(-6f, y, -7f),
+                    o + new Vector3(-6f, y + 6.4f, 7f), 0.34f);
+                B(dark).Beam(o + new Vector3(6f, y, 7f),
+                    o + new Vector3(6f, y + 6.4f, -7f), 0.34f);
+            }
+            // Boom truss ke laut (barat) + penyeimbang.
+            B(steel).Beam(o + new Vector3(10f, 23.2f, -2.2f),
+                o + new Vector3(-34f, 23.2f, -2.2f), 0.55f);
+            B(steel).Beam(o + new Vector3(10f, 23.2f, 2.2f),
+                o + new Vector3(-34f, 23.2f, 2.2f), 0.55f);
+            B(steel).Beam(o + new Vector3(10f, 26.2f, 0f),
+                o + new Vector3(-34f, 24.6f, 0f), 0.45f);
+            for (float x = -30f; x <= 8f; x += 6.3f)
+            {
+                B(dark).Beam(o + new Vector3(x, 23.2f, -2.2f),
+                    o + new Vector3(x + 3.1f, 25.4f, 0f), 0.26f);
+                B(dark).Beam(o + new Vector3(x, 23.2f, 2.2f),
+                    o + new Vector3(x + 3.1f, 25.4f, 0f), 0.26f);
+            }
+            B(steel).Box(o + new Vector3(2f, 25.6f, 0f),
+                new Vector3(3.2f, 5.2f, 3.2f));
+            B(dark).Beam(o + new Vector3(2f, 28.2f, 0f),
+                o + new Vector3(-33f, 24.8f, 0f), 0.16f);
+            B(dark).Beam(o + new Vector3(2f, 28.2f, 0f),
+                o + new Vector3(11f, 23.4f, 0f), 0.16f);
+            // Kabin kaca + troli + kabel + kait + penyeimbang.
+            B(glass).Box(o + new Vector3(-8f, 21.2f, 3.4f),
+                new Vector3(3.6f, 3.0f, 3.2f));
+            B(dark).Box(o + new Vector3(-8f, 22.9f, 3.4f),
+                new Vector3(4.0f, 0.35f, 3.6f));
+            B(dark).Box(o + new Vector3(-26f, 22.6f, 0f),
+                new Vector3(3.4f, 1.1f, 4.6f));
+            foreach (float dz in new[] { -1.6f, 1.6f })
+                B(dark).CylY(o + new Vector3(-26f, 16.5f, dz),
+                    0.07f, 11f);
+            B(dark).Box(o + new Vector3(-26f, 11.2f, 0f),
+                new Vector3(8.5f, 0.7f, 3.6f));
+            B(dark).Box(o + new Vector3(11.5f, 20.5f, 0f),
+                new Vector3(3.4f, 6.5f, 5.5f));
+            // Kontainer gantung + tumpukan dermaga berusuk.
+            void Kontainer(Vector3 pos, Material mat)
+            {
+                B(mat).Box(pos, new Vector3(11f, 3.1f, 5.2f));
+                for (int i = -4; i <= 4; i++)
+                {
+                    B(rib).Box(pos + new Vector3(i * 1.22f, 1.58f, 0f),
+                        new Vector3(0.24f, 0.10f, 5.25f));
+                    B(rib).Box(pos + new Vector3(i * 1.22f, 0f, 2.64f),
+                        new Vector3(0.22f, 3.15f, 0.10f));
+                    B(rib).Box(pos + new Vector3(i * 1.22f, 0f, -2.64f),
+                        new Vector3(0.22f, 3.15f, 0.10f));
+                }
+            }
+            Kontainer(o + new Vector3(-26f, 9.2f, 0f), cols[0]);
+            for (int i = 0; i < 6; i++)
+                Kontainer(new Vector3(-518f + (i % 3) * 12.5f,
+                    1.7f + (i / 3) * 3.3f, 20f), cols[i % 4]);
+
+            int made = 0;
+            foreach (var pair in builders)
+            {
+                var go = new GameObject(
+                    "DermagaGabungan_" + pair.Key.name);
+                go.transform.SetParent(root, false);
+                go.AddComponent<MeshFilter>().sharedMesh =
+                    pair.Value.ToMesh(go.name);
+                var r = go.AddComponent<MeshRenderer>();
+                r.sharedMaterial = pair.Key;
+                r.shadowCastingMode = ShadowCastingMode.On;
+                r.receiveShadows = true;
+                made++;
+            }
+            return made;
+        }
+
+        /// Mesh gabungan flat-shaded untuk dermaga/crane.
+        class PortMesh
+        {
+            readonly List<Vector3> _v = new List<Vector3>();
+            readonly List<Vector2> _uv = new List<Vector2>();
+
+            void Tri(Vector3 a, Vector3 b, Vector3 c)
+            {
+                _v.Add(a); _v.Add(b); _v.Add(c);
+                _uv.Add(Vector2.zero); _uv.Add(Vector2.right);
+                _uv.Add(Vector2.up);
+            }
+
+            public void Box(Vector3 center, Vector3 size) =>
+                Box(center, size, Quaternion.identity);
+
+            public void Beam(Vector3 a, Vector3 b, float thick)
+            {
+                Vector3 dir = b - a;
+                Box((a + b) * 0.5f,
+                    new Vector3(thick, thick, dir.magnitude),
+                    Quaternion.LookRotation(dir.normalized,
+                        Vector3.up));
+            }
+
+            void Box(Vector3 center, Vector3 size, Quaternion rot)
+            {
+                Vector3 h = size * 0.5f;
+                var c = new Vector3[8];
+                int idx = 0;
+                foreach (float sy in new[] { -1f, 1f })
+                foreach (float sz in new[] { -1f, 1f })
+                foreach (float sx in new[] { -1f, 1f })
+                    c[idx++] = center + rot * new Vector3(
+                        sx * h.x, sy * h.y, sz * h.z);
+                int[][] faces =
+                {
+                    new[] { 4, 5, 7, 6 }, new[] { 1, 0, 2, 3 },
+                    new[] { 0, 1, 5, 4 }, new[] { 3, 2, 6, 7 },
+                    new[] { 2, 0, 4, 6 }, new[] { 1, 3, 7, 5 },
+                };
+                foreach (var f in faces)
+                {
+                    Tri(c[f[0]], c[f[1]], c[f[2]]);
+                    Tri(c[f[0]], c[f[2]], c[f[3]]);
+                }
+            }
+
+            public void CylY(Vector3 center, float radius,
+                             float height)
+            {
+                const int seg = 8;
+                Vector3 top = center + Vector3.up * height * 0.5f;
+                Vector3 bot = center - Vector3.up * height * 0.5f;
+                for (int i = 0; i < seg; i++)
+                {
+                    float a0 = i / (float)seg * Mathf.PI * 2f;
+                    float a1 = (i + 1) / (float)seg * Mathf.PI * 2f;
+                    var t0 = top + new Vector3(Mathf.Cos(a0) * radius,
+                        0f, Mathf.Sin(a0) * radius);
+                    var t1 = top + new Vector3(Mathf.Cos(a1) * radius,
+                        0f, Mathf.Sin(a1) * radius);
+                    var b0 = bot + new Vector3(Mathf.Cos(a0) * radius,
+                        0f, Mathf.Sin(a0) * radius);
+                    var b1 = bot + new Vector3(Mathf.Cos(a1) * radius,
+                        0f, Mathf.Sin(a1) * radius);
+                    Tri(b0, t0, b1); Tri(b1, t0, t1);
+                    Tri(t0, top, t1); Tri(b1, bot, b0);
+                }
+            }
+
+            public Mesh ToMesh(string name)
+            {
+                var mesh = new Mesh { name = name };
+                mesh.SetVertices(_v);
+                mesh.SetUVs(0, _uv);
+                var tris = new int[_v.Count];
+                for (int i = 0; i < tris.Length; i++) tris[i] = i;
+                mesh.triangles = tris;
+                mesh.RecalculateNormals();
+                mesh.RecalculateBounds();
+                return mesh;
             }
         }
 

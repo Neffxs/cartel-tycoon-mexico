@@ -440,6 +440,8 @@ public static class SetupWorldMap1200
         foreach (float x in new[] { -9f, 9f })
             BuildingKit.Cyl(t, "TiangPapan", new Vector3(x, 3f, -44f), 0.35f, 6f,
                             BuildingKit.DarkWood);
+        // Patch15 1D: Box/Cyl landmark digabung per material.
+        CombineByMaterial(t, "CoastalPort_" + r.Name, 0f, true, false);
     }
 
     static void BuildBorderCrossing(Transform parent, Region r)
@@ -482,6 +484,7 @@ public static class SetupWorldMap1200
         WatchTower(t, new Vector3(-24f, 0f, 4f));
         BuildingKit.External(t, "suv", 5.2f, new Vector3(6f, 0f, -24f), 0f);
         BuildingKit.External(t, "pickup", 5.2f, new Vector3(-7f, 0f, -32f), 0f);
+        CombineByMaterial(t, "BorderCrossing_" + r.Name, 0f, true, false);
     }
 
     static void WatchTower(Transform parent, Vector3 pos)
@@ -533,6 +536,7 @@ public static class SetupWorldMap1200
         foreach (float x in new[] { -8f, 8f })
             BuildingKit.Cyl(t, "TiangPapan", new Vector3(x, 2.6f, -14f), 0.35f, 5.2f,
                             BuildingKit.DarkWood);
+        CombineByMaterial(t, "RiverPier_" + r.Name, 0f, true, false);
     }
 
     static void BuildAirstrip(Transform parent, Region r)
@@ -575,6 +579,7 @@ public static class SetupWorldMap1200
         for (int i = 0; i < 8; i++)
             BuildingKit.Barrels(t, new Vector3(-16f + (i % 4) * 2.2f, 0f, 8f + (i / 4) * 2.2f),
                                 1, BuildingKit.Red);
+        CombineByMaterial(t, "Airstrip_" + r.Name, 0f, true, false);
     }
 
     static void BuildNeutralTown(Transform parent, Region r)
@@ -650,6 +655,7 @@ public static class SetupWorldMap1200
         foreach (float x in new[] { -10f, 10f })
             BuildingKit.Cyl(t, "TiangPapan", new Vector3(x, 2.8f, -34f), 0.35f, 5.6f,
                             BuildingKit.DarkWood);
+        CombineByMaterial(t, "NeutralTown_" + r.Name, 0f, true, false);
     }
 
     static void BuildCanyonGate(Transform parent, Region r)
@@ -719,6 +725,11 @@ public static class SetupWorldMap1200
                              new Vector3(s, s * 0.62f, s), shrub);
             shrubs++;
         }
+        // Patch15 1D: scatter individual (kaktus/batu/palem/
+        // semak) digabung per material per sel 300 m agar
+        // PropCulling root Scatter tetap bisa menculling per
+        // sel (bukan 1 mesh se-peta yang selalu tergambar).
+        CombineByMaterial(parent, "Scatter", 300f, true, true);
         return placed + shrubs;
     }
 
@@ -1170,6 +1181,158 @@ public static class SetupWorldMap1200
             float n = Mathf.PerlinNoise(u * 30f, v * 30f) * 0.12f;
             return new Color(c.r + n, c.g + n * 0.7f, c.b + n * 0.5f);
         });
+
+    // ================================================================ Patch15 1D
+    /// <summary>
+    /// Gabungkan MeshFilter anak root menjadi 1 mesh per
+    /// material (per sel spasial bila cellSize > 0). Hanya
+    /// grup berisi >= 2 renderer yang digabung; singleton,
+    /// papan/teks, runway/plaza, dan bagian crane pelabuhan
+    /// lama (disembunyikan BiomeMexico.PortDetail berdasarkan
+    /// nama) dibiarkan. Aset External hanya ikut bila
+    /// includeExternal (scatter). Mesh disimpan sebagai aset
+    /// eksternal EnvDir/Gabungan_*.asset (bukan tertanam di
+    /// scene YAML) bila saveMeshAssets. Mengembalikan jumlah
+    /// mesh gabungan yang dibuat. CATATAN: method ini hanya
+    /// berjalan saat SetupWorldMap1200.Run dijalankan ulang;
+    /// Patch15 tidak menjalankan setup (scene tidak ditimpa).
+    /// </summary>
+    static int CombineByMaterial(Transform root, string label,
+                                 float cellSize, bool saveMeshAssets,
+                                 bool includeExternal)
+    {
+        var exclude = new HashSet<string>
+        {
+            "KakiCrane", "BoomCrane", "KabinCrane", "KabelCrane",
+            "KontainerGantung", "Runway", "Plaza",
+        };
+        // Kunci grup: material + sel.
+        var groups = new Dictionary<string, List<MeshFilter>>();
+        var groupMat = new Dictionary<string, Material>();
+        foreach (var mf in root.GetComponentsInChildren<MeshFilter>(true))
+        {
+            if (mf.transform == root || mf.sharedMesh == null) continue;
+            if (!mf.gameObject.activeInHierarchy) continue;
+            var rend = mf.GetComponent<MeshRenderer>();
+            if (rend == null) continue;
+            if (exclude.Contains(mf.name) ||
+                mf.name.StartsWith("Papan_") ||
+                mf.name.StartsWith("Teks_") ||
+                mf.name.StartsWith("Gabungan_")) continue;
+            bool external = false;
+            for (Transform t = mf.transform; t != null && t != root;
+                 t = t.parent)
+                if (t.name.StartsWith("Aset_")) external = true;
+            if (external && !includeExternal) continue;
+            var mats = rend.sharedMaterials;
+            if (mats.Length == 0) continue;
+            bool bad = false;
+            foreach (var m in mats) if (m == null) bad = true;
+            if (bad) continue;
+            Vector3 wp = mf.transform.position;
+            string cell = cellSize > 0f
+                ? "_" + Mathf.FloorToInt(wp.x / cellSize) +
+                  "_" + Mathf.FloorToInt(wp.z / cellSize)
+                : "";
+            // Satu MeshFilter bisa multi-submesh/material:
+            // daftarkan ke grup tiap materialnya.
+            for (int sub = 0; sub < mf.sharedMesh.subMeshCount &&
+                            sub < mats.Length; sub++)
+            {
+                string key = mats[sub].GetInstanceID() + cell;
+                if (!groups.TryGetValue(key, out var list))
+                {
+                    groups[key] = list = new List<MeshFilter>();
+                    groupMat[key] = mats[sub];
+                }
+                if (!list.Contains(mf)) list.Add(mf);
+            }
+        }
+
+        int made = 0, removed = 0;
+        var toDestroy = new HashSet<GameObject>();
+        foreach (var pair in groups)
+        {
+            var filters = pair.Value;
+            if (filters.Count < 2) continue; // singleton biarkan
+            Material mat = groupMat[pair.Key];
+            var verts = new List<Vector3>();
+            var norms = new List<Vector3>();
+            var uvs = new List<Vector2>();
+            var tris = new List<int>();
+            foreach (var mf in filters)
+            {
+                Mesh src = mf.sharedMesh;
+                Matrix4x4 mtx = root.worldToLocalMatrix *
+                                mf.transform.localToWorldMatrix;
+                Matrix4x4 nmtx = mtx.inverse.transpose;
+                var srcV = src.vertices;
+                var srcN = src.normals;
+                var srcUv = src.uv;
+                var rend = mf.GetComponent<MeshRenderer>();
+                for (int sub = 0; sub < src.subMeshCount &&
+                                sub < rend.sharedMaterials.Length;
+                     sub++)
+                {
+                    if (rend.sharedMaterials[sub] != mat) continue;
+                    int offset = verts.Count;
+                    for (int i = 0; i < srcV.Length; i++)
+                    {
+                        verts.Add(mtx.MultiplyPoint3x4(srcV[i]));
+                        norms.Add(i < srcN.Length
+                            ? nmtx.MultiplyVector(srcN[i]).normalized
+                            : Vector3.up);
+                        uvs.Add(i < srcUv.Length
+                            ? srcUv[i] : Vector2.zero);
+                    }
+                    foreach (int idx in src.GetTriangles(sub))
+                        tris.Add(offset + idx);
+                }
+                toDestroy.Add(mf.gameObject);
+            }
+            if (tris.Count == 0) continue;
+            string safeLabel = label.Replace(" ", "_");
+            string safeMat = mat.name.Replace(" ", "_")
+                                     .Replace("/", "_");
+            string cellSuffix = cellSize > 0f
+                ? pair.Key.Substring(pair.Key.IndexOf('_'))
+                : "";
+            var mesh = new Mesh
+            {
+                name = "Gabungan_" + safeLabel + "_" + safeMat +
+                       cellSuffix,
+            };
+            if (verts.Count > 65000)
+                mesh.indexFormat =
+                    UnityEngine.Rendering.IndexFormat.UInt32;
+            mesh.SetVertices(verts);
+            mesh.SetNormals(norms);
+            mesh.SetUVs(0, uvs);
+            mesh.SetTriangles(tris, 0);
+            mesh.RecalculateBounds();
+            if (saveMeshAssets)
+                SaveMeshAsset(mesh, EnvDir + "/" + mesh.name +
+                                    ".asset");
+            var go = new GameObject(mesh.name);
+            go.transform.SetParent(root, false);
+            go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            var r = go.AddComponent<MeshRenderer>();
+            r.sharedMaterial = mat;
+            r.shadowCastingMode =
+                UnityEngine.Rendering.ShadowCastingMode.On;
+            r.receiveShadows = true;
+            made++;
+        }
+        foreach (var go in toDestroy)
+        {
+            Object.DestroyImmediate(go);
+            removed++;
+        }
+        Debug.Log("PETA1200_COMBINE " + label +
+                  " meshGabungan=" + made +
+                  " rendererDigabung=" + removed);
+        return made;
+    }
 
     static void SaveMeshAsset(Mesh mesh, string path)
     {

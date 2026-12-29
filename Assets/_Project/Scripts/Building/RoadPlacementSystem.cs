@@ -374,6 +374,7 @@ namespace GameTycoon.Building
             new Dictionary<Vector2Int, GameObject>();
         Material _dirtMat, _asphaltMat, _markingMat, _edgeMat, _trackMat;
         Material _crackMat, _coneMat; // Tahap 26: retak + kerucut rusak
+        Material _detailMat; // Patch15 1C: marka/tepi vertex-color
         bool _dragging;
         Vector2Int _lastCell;
         bool _hasLastCell;
@@ -853,6 +854,12 @@ namespace GameTycoon.Building
             }
             if (_tileObjects.TryGetValue(cell, out GameObject old) && old != null)
             {
+                var oldMf = old.GetComponent<MeshFilter>();
+                if (oldMf != null && oldMf.sharedMesh != null)
+                {
+                    if (Application.isPlaying) Destroy(oldMf.sharedMesh);
+                    else DestroyImmediate(oldMf.sharedMesh);
+                }
                 if (Application.isPlaying) Destroy(old);
                 else DestroyImmediate(old);
             }
@@ -865,9 +872,39 @@ namespace GameTycoon.Building
                                                   cell.y * gridSize);
             _tileObjects[cell] = tile;
 
-            AddQuad(tile.transform, "Permukaan", Vector3.zero,
-                    new Vector3(gridSize, gridSize, 1f),
-                    asphalt ? _asphaltMat : _dirtMat);
+            // Patch15 1C: Permukaan + Marka + Tepi/Jejak digabung
+            // jadi 1 mesh per tile, maks 2 submesh (0 permukaan
+            // bertekstur, 1 detail vertex-color) = 1-2 draw call
+            // per tile. Ghost/retak/lubang/kerucut tetap terpisah
+            // (hanya preview / tile rusak).
+            var surfV = new List<Vector3>();
+            var surfUv = new List<Vector2>();
+            var detV = new List<Vector3>();
+            var detUv = new List<Vector2>();
+            var detC = new List<Color>();
+            void QuadXZ(List<Vector3> vs, List<Vector2> uvs,
+                        Vector3 c, float sx, float sz)
+            {
+                float hx = sx * 0.5f, hz = sz * 0.5f;
+                var a = new Vector3(c.x - hx, c.y, c.z - hz);
+                var b = new Vector3(c.x - hx, c.y, c.z + hz);
+                var d = new Vector3(c.x + hx, c.y, c.z + hz);
+                var e = new Vector3(c.x + hx, c.y, c.z - hz);
+                vs.Add(a); vs.Add(b); vs.Add(d);
+                vs.Add(a); vs.Add(d); vs.Add(e);
+                uvs.Add(new Vector2(0f, 0f));
+                uvs.Add(new Vector2(0f, 1f));
+                uvs.Add(new Vector2(1f, 1f));
+                uvs.Add(new Vector2(0f, 0f));
+                uvs.Add(new Vector2(1f, 1f));
+                uvs.Add(new Vector2(1f, 0f));
+            }
+            void Detail(Vector3 c, float sx, float sz, Color col)
+            {
+                QuadXZ(detV, detUv, c, sx, sz);
+                for (int i = 0; i < 6; i++) detC.Add(col);
+            }
+            QuadXZ(surfV, surfUv, Vector3.zero, gridSize, gridSize);
 
             bool n = RoadNetwork.Has(cell + Vector2Int.up);
             bool s = RoadNetwork.Has(cell + Vector2Int.down);
@@ -878,46 +915,84 @@ namespace GameTycoon.Building
                          links == 2 && ((n && s) || (e && w)) ? "_Lurus" :
                          links == 2 ? "_Sudut" : "_Ujung";
 
+            var markaCol = new Color(0.95f, 0.78f, 0.20f);
+            var tepiCol = new Color(0.85f, 0.83f, 0.78f);
             if (asphalt)
             {
-                // Quad pusat + lengan marka overlap agar sudut belokan
-                // tersambung tanpa garis hitam / z-fighting.
-                AddQuad(tile.transform, "MarkaPusat", new Vector3(0f, 0.035f, 0f),
-                        new Vector3(0.16f, 0.16f, 1f), _markingMat);
-                // Marka tengah kuning ke tiap arah tersambung (Y +0.001,
-                // panjang +0.16 overlap MarkaPusat) + garis tepi di sisi
-                // yang tidak tersambung.
-                if (n) AddQuad(tile.transform, "Marka", new Vector3(0f, 0.036f, 0.5f),
-                               new Vector3(0.16f, 1.16f, 1f), _markingMat);
-                if (s) AddQuad(tile.transform, "Marka", new Vector3(0f, 0.036f, -0.5f),
-                               new Vector3(0.16f, 1.16f, 1f), _markingMat);
-                if (e) AddQuad(tile.transform, "Marka", new Vector3(0.5f, 0.036f, 0f),
-                               new Vector3(1.16f, 0.16f, 1f), _markingMat);
-                if (w) AddQuad(tile.transform, "Marka", new Vector3(-0.5f, 0.036f, 0f),
-                               new Vector3(1.16f, 0.16f, 1f), _markingMat);
-                if (!n) AddQuad(tile.transform, "Tepi", new Vector3(0f, 0.03f, 0.92f),
-                                new Vector3(gridSize, 0.12f, 1f), _edgeMat);
-                if (!s) AddQuad(tile.transform, "Tepi", new Vector3(0f, 0.03f, -0.92f),
-                                new Vector3(gridSize, 0.12f, 1f), _edgeMat);
-                if (!e) AddQuad(tile.transform, "Tepi", new Vector3(0.92f, 0.03f, 0f),
-                                new Vector3(0.12f, gridSize, 1f), _edgeMat);
-                if (!w) AddQuad(tile.transform, "Tepi", new Vector3(-0.92f, 0.03f, 0f),
-                                new Vector3(0.12f, gridSize, 1f), _edgeMat);
+                // Quad pusat + lengan marka overlap agar sudut
+                // belokan tersambung tanpa garis hitam/z-fighting.
+                Detail(new Vector3(0f, 0.035f, 0f), 0.16f, 0.16f,
+                       markaCol);
+                if (n) Detail(new Vector3(0f, 0.036f, 0.5f),
+                              0.16f, 1.16f, markaCol);
+                if (s) Detail(new Vector3(0f, 0.036f, -0.5f),
+                              0.16f, 1.16f, markaCol);
+                if (e) Detail(new Vector3(0.5f, 0.036f, 0f),
+                              1.16f, 0.16f, markaCol);
+                if (w) Detail(new Vector3(-0.5f, 0.036f, 0f),
+                              1.16f, 0.16f, markaCol);
+                if (!n) Detail(new Vector3(0f, 0.03f, 0.92f),
+                               gridSize, 0.12f, tepiCol);
+                if (!s) Detail(new Vector3(0f, 0.03f, -0.92f),
+                               gridSize, 0.12f, tepiCol);
+                if (!e) Detail(new Vector3(0.92f, 0.03f, 0f),
+                               0.12f, gridSize, tepiCol);
+                if (!w) Detail(new Vector3(-0.92f, 0.03f, 0f),
+                               0.12f, gridSize, tepiCol);
             }
             else
             {
-                // Jejak roda dari pusat ke arah tersambung saja, warna gelap.
-                if (_trackMat == null)
-                    _trackMat = MakeMat(new Color(0.78f, 0.68f, 0.52f), 0.05f);
+                // Jejak roda dari pusat ke arah tersambung saja.
+                var trackCol = new Color(0.78f, 0.68f, 0.52f);
                 float h = gridSize * 0.5f;
                 foreach (float o in new[] { -0.4f, 0.4f })
                 {
-                    if (n) AddQuad(tile.transform, "Jejak", new Vector3(o, 0.03f, h * 0.5f), new Vector3(0.08f, h, 1f), _trackMat);
-                    if (s) AddQuad(tile.transform, "Jejak", new Vector3(o, 0.03f, -h * 0.5f), new Vector3(0.08f, h, 1f), _trackMat);
-                    if (e) AddQuad(tile.transform, "Jejak", new Vector3(h * 0.5f, 0.032f, o), new Vector3(h, 0.08f, 1f), _trackMat);
-                    if (w) AddQuad(tile.transform, "Jejak", new Vector3(-h * 0.5f, 0.032f, o), new Vector3(h, 0.08f, 1f), _trackMat);
+                    if (n) Detail(new Vector3(o, 0.03f, h * 0.5f),
+                                  0.08f, h, trackCol);
+                    if (s) Detail(new Vector3(o, 0.03f, -h * 0.5f),
+                                  0.08f, h, trackCol);
+                    if (e) Detail(new Vector3(h * 0.5f, 0.032f, o),
+                                  h, 0.08f, trackCol);
+                    if (w) Detail(new Vector3(-h * 0.5f, 0.032f, o),
+                                  h, 0.08f, trackCol);
                 }
             }
+
+            var verts = new List<Vector3>(surfV);
+            verts.AddRange(detV);
+            var allUv = new List<Vector2>(surfUv);
+            allUv.AddRange(detUv);
+            var colors = new List<Color>();
+            for (int i = 0; i < surfV.Count; i++)
+                colors.Add(Color.white);
+            colors.AddRange(detC);
+            var tileMesh = new Mesh
+                { name = "TileGabungan_" + cell.x + "_" + cell.y };
+            tileMesh.SetVertices(verts);
+            tileMesh.SetUVs(0, allUv);
+            tileMesh.SetColors(colors);
+            tileMesh.subMeshCount = detV.Count > 0 ? 2 : 1;
+            var tris0 = new int[surfV.Count];
+            for (int i = 0; i < tris0.Length; i++) tris0[i] = i;
+            tileMesh.SetTriangles(tris0, 0);
+            if (detV.Count > 0)
+            {
+                var tris1 = new int[detV.Count];
+                for (int i = 0; i < tris1.Length; i++)
+                    tris1[i] = surfV.Count + i;
+                tileMesh.SetTriangles(tris1, 1);
+            }
+            tileMesh.RecalculateNormals();
+            tileMesh.RecalculateBounds();
+            tile.AddComponent<MeshFilter>().sharedMesh = tileMesh;
+            var tileRend = tile.AddComponent<MeshRenderer>();
+            tileRend.sharedMaterials = detV.Count > 0
+                ? new[] { asphalt ? _asphaltMat : _dirtMat,
+                          DetailMat() }
+                : new[] { asphalt ? _asphaltMat : _dirtMat };
+            tileRend.shadowCastingMode =
+                UnityEngine.Rendering.ShadowCastingMode.Off;
+            tileRend.receiveShadows = true;
 
             // Tahap 26: retak/lubang mengikuti kondisi tile.
             float condition = RoadNetwork.ConditionOf(cell);
@@ -956,18 +1031,16 @@ namespace GameTycoon.Building
                     if (_coneMat == null)
                         _coneMat = MakeMat(new Color(0.95f, 0.45f, 0.08f),
                                            0.3f);
-                    var cone = GameObject.CreatePrimitive(
-                        PrimitiveType.Cylinder);
-                    cone.name = "KerucutRusak";
+                    var cone = new GameObject("KerucutRusak");
                     cone.transform.SetParent(tile.transform, false);
                     cone.transform.localPosition =
                         new Vector3(-0.65f, 0.35f, 0.65f);
                     cone.transform.localScale =
                         new Vector3(0.42f, 0.35f, 0.42f);
-                    cone.GetComponent<Renderer>().sharedMaterial = _coneMat;
-                    if (Application.isPlaying)
-                        Destroy(cone.GetComponent<Collider>());
-                    else DestroyImmediate(cone.GetComponent<Collider>());
+                    cone.AddComponent<MeshFilter>().sharedMesh =
+                        CachedCylinder();
+                    cone.AddComponent<MeshRenderer>()
+                        .sharedMaterial = _coneMat;
                 }
             }
 
@@ -978,19 +1051,72 @@ namespace GameTycoon.Building
             volume.center = new Vector3(0f, 0.8f, 0f);
         }
 
+        /// Material detail tile: vertex color marka/tepi/jejak.
+        Material DetailMat()
+        {
+            if (_detailMat != null) return _detailMat;
+            var shader = Shader.Find(
+                    "Universal Render Pipeline/Particles/Unlit") ??
+                Shader.Find("Universal Render Pipeline/Unlit") ??
+                Shader.Find("Universal Render Pipeline/Lit");
+            _detailMat = new Material(shader)
+                { name = "Mat_DetailTileVertexColor" };
+            _detailMat.SetColor("_BaseColor", Color.white);
+            _detailMat.SetFloat("_Cull", 0f);
+            return _detailMat;
+        }
+
+        static Mesh _cachedQuad;
+
+        /// Quad bersama dibuat sekali (4 vertex, 2 tri, UV 0..1);
+        /// tanpa CreatePrimitive/collider per pemanggilan.
+        static Mesh CachedQuad()
+        {
+            if (_cachedQuad != null) return _cachedQuad;
+            _cachedQuad = new Mesh { name = "QuadBersamaJalan" };
+            _cachedQuad.vertices = new[]
+            {
+                new Vector3(-0.5f, -0.5f, 0f),
+                new Vector3(0.5f, -0.5f, 0f),
+                new Vector3(0.5f, 0.5f, 0f),
+                new Vector3(-0.5f, 0.5f, 0f),
+            };
+            _cachedQuad.uv = new[]
+            {
+                new Vector2(0f, 0f), new Vector2(1f, 0f),
+                new Vector2(1f, 1f), new Vector2(0f, 1f),
+            };
+            _cachedQuad.triangles = new[] { 0, 2, 1, 0, 3, 2 };
+            _cachedQuad.RecalculateNormals();
+            _cachedQuad.RecalculateBounds();
+            return _cachedQuad;
+        }
+
+        static Mesh _cachedCylinder;
+
+        static Mesh CachedCylinder()
+        {
+            if (_cachedCylinder != null) return _cachedCylinder;
+            var tmp = GameObject.CreatePrimitive(
+                PrimitiveType.Cylinder);
+            _cachedCylinder =
+                tmp.GetComponent<MeshFilter>().sharedMesh;
+            if (Application.isPlaying) Object.Destroy(tmp);
+            else Object.DestroyImmediate(tmp);
+            return _cachedCylinder;
+        }
+
         static GameObject AddQuad(Transform parent, string name,
                                   Vector3 localPos,
                                   Vector3 scale, Material mat)
         {
-            var go = GameObject.CreatePrimitive(PrimitiveType.Quad);
-            go.name = name;
+            var go = new GameObject(name);
             go.transform.SetParent(parent, false);
             go.transform.localPosition = localPos;
             go.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
             go.transform.localScale = scale;
-            if (Application.isPlaying) Object.Destroy(go.GetComponent<Collider>());
-            else Object.DestroyImmediate(go.GetComponent<Collider>());
-            var r = go.GetComponent<Renderer>();
+            go.AddComponent<MeshFilter>().sharedMesh = CachedQuad();
+            var r = go.AddComponent<MeshRenderer>();
             r.sharedMaterial = mat;
             r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             r.receiveShadows = true;
