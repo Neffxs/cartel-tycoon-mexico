@@ -23,11 +23,45 @@ namespace GameTycoon.Core
         static bool _regionsReady;
 
         bool _done;
+        bool _watcherDone;
+        float _startUnscaled;
+        int _lateFrame;
+        int _killedLegacyComponents;
+        int _hiddenLegacyRoots;
+        int _disabledVolumes;
+        readonly HashSet<int> _stoppedParticleIds = new HashSet<int>();
+        readonly List<ParticleSystem> _suppressedParticles =
+            new List<ParticleSystem>();
         Transform _root;
         readonly Dictionary<string, Material> _mats = new Dictionary<string, Material>();
         readonly List<Vector3> _occupied = new List<Vector3>();
         readonly List<Vector3> _housePos = new List<Vector3>();
         readonly List<Vector3> _townTrees = new List<Vector3>();
+
+        static readonly string[] LegacyComponentPatterns =
+        {
+            "Overhaul", "Master", "Prompt12", "Sketchfab", "TownRival",
+            "Rival", "WorldAmbience", "Weather", "Sandstorm", "Badai",
+            "Fog", "Ambience", "VisualHD", "Scatter", "BiomeMexico",
+            "ContinuousMap", "SetupWorld", "Environment", "MapPopulator",
+            "Deco", "PropPlacer", "Town", "City",
+            // Sistem visual lama terbukti dari QA runtime.
+            "VisualFaseB", "HDOverlay"
+        };
+
+        static readonly string[] ProtectedTypeNames =
+        {
+            "OrganicMexicoOverhaul", "TerritoryManager", "TerritoryMarker",
+            "BuildingPlacementSystem", "RoadPlacementSystem",
+            "EconomyAndHeatManager", "PropCullingManager",
+            "NavMeshSurface", "MobileIsometricCamera", "SaveLoadManager",
+            "GameAudioManager", "DayNightCycleManager",
+            "RivalCartelManager", "TownProsperityManager",
+            "RegionalMayorSystem", "DiplomacyTurfWarSystem",
+            "InformantNetworkSystem", "CustomScenarioSystem",
+            "CourierFleet", "CourierVehicle", "Aircraft", "SeaVessel",
+            "GameManager", "Canvas", "EventSystem"
+        };
 
         static readonly string[] LegacyPrefixes =
         {
@@ -37,7 +71,11 @@ namespace GameTycoon.Core
             "Pohon", "Pinus", "Palem", "Saguaro", "RumahAdobe", "Gereja",
             "NeutralTown", "KotaNetral", "KotaTepi", "Scatter", "Kontainer",
             "CraneTruss", "KakiCrane", "BoomCrane", "KabinCrane", "KabelCrane",
-            "KontainerGantung", "NpcTraffic", "JembatanSpur", "KotaTepiJalan"
+            "KontainerGantung", "NpcTraffic", "JembatanSpur", "KotaTepiJalan",
+            "MasterOverhaul", "Prompt12", "Sketchfab", "TownRival",
+            "Sandstorm", "Badai", "DebuBadai", "Fog", "Ambience", "Weather",
+            "Visual", "Environment", "Deco", "Brokoli", "Proxy", "KotaLama",
+            "HighwayLama", "M2", "P12", "P14", "SFCull", "HDOverlay"
         };
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
@@ -57,6 +95,9 @@ namespace GameTycoon.Core
         void Awake()
         {
             Instance = this;
+            _startUnscaled = Time.unscaledTime;
+            RenderSettings.fog = false;
+            SweepLegacySystems();
         }
 
         void OnDestroy()
@@ -64,16 +105,44 @@ namespace GameTycoon.Core
             if (Instance == this) Instance = null;
         }
 
+        void LateUpdate()
+        {
+            // DayNightCycleManager tetap hidup sebagai gameplay
+            // siang-malam/badai, tetapi tidak boleh menghidupkan
+            // kembali fog cokelat sesudah Update-nya.
+            RenderSettings.fog = false;
+            for (int i = _suppressedParticles.Count - 1; i >= 0; i--)
+            {
+                var ps = _suppressedParticles[i];
+                if (ps == null)
+                {
+                    _suppressedParticles.RemoveAt(i);
+                    continue;
+                }
+                if (ps.isPlaying || ps.particleCount > 0)
+                    ps.Stop(true,
+                        ParticleSystemStopBehavior.StopEmittingAndClear);
+            }
+
+            // Guard awal: bootstrap/stager Android yang spawn atau
+            // mengaktifkan root belakangan tetap tertangkap. Watcher
+            // coroutine di bawah adalah jalur utama 90 frame/3 detik.
+            _lateFrame++;
+            if (Time.unscaledTime - _startUnscaled < 12f &&
+                _lateFrame % 15 == 0)
+                SweepLegacySystems();
+        }
+
         IEnumerator Start()
         {
-            yield return null; // tunggu TerritoryManager & bootstrap lama selesai
             if (_done) yield break;
             _done = true;
+            if (_startUnscaled <= 0f) _startUnscaled = Time.unscaledTime;
 
             RefreshRegionCache();
-            DisableLegacyComponents();
-            HideLegacyVisuals();
-            yield return null;
+            SweepLegacySystems();
+            StartCoroutine(LegacyWatcher());
+            yield return null; // beri TerritoryManager/gameplay selesai init
 
             SyncBuildableZones();
 
@@ -81,24 +150,68 @@ namespace GameTycoon.Core
             _root.SetParent(transform, false);
 
             BuildTerrain();
+            SweepLegacySystems();
             yield return null;
 
             BuildWaterAndCoast();
             BuildHighwaysVisual();
+            SweepLegacySystems();
             yield return null;
 
             CollectOccupied();
             BuildTowns();
             BuildForest();
             BuildBordersUnderTerritory();
+            SweepLegacySystems();
             yield return null;
 
             RebuildNavMeshIfPossible();
 
+            // Sapu final pada frame yang sama, SEBELUM frame
+            // berikutnya: delta besar sesudah rebuild sinkron tidak
+            // memberi kesempatan bootstrap tertunda (mis.
+            // MasterOverhaul delay 1,7 detik) untuk Apply, dan log
+            // SELESAI tidak hilang karena scene keburu berganti.
+            SweepLegacySystems();
+
             var culling = FindFirstObjectByType<PropCullingManager>();
             if (culling != null) culling.RegisterRoot(_root);
 
+            Debug.Log("ORGANIC_LEGACY_SWEEP killed=" +
+                      _killedLegacyComponents +
+                      " hiddenRoots=" + _hiddenLegacyRoots +
+                      " volumesOff=" + _disabledVolumes +
+                      " particlesStopped=" + _stoppedParticleIds.Count +
+                      " fog=" + RenderSettings.fog);
             Debug.Log("ORGANIC_OVERHAUL_SELESAI");
+        }
+
+        IEnumerator LegacyWatcher()
+        {
+            int frame = 0;
+            while (frame < 90 ||
+                   Time.unscaledTime - _startUnscaled < 3f)
+            {
+                yield return null;
+                frame++;
+                if (frame % 15 == 0) SweepLegacySystems();
+            }
+            SweepLegacySystems();
+            _watcherDone = true;
+            Debug.Log("ORGANIC_WATCHER_SELESAI frames=" + frame +
+                      " elapsed=" +
+                      (Time.unscaledTime - _startUnscaled).ToString("0.00") +
+                      "s killed=" + _killedLegacyComponents +
+                      " hiddenRoots=" + _hiddenLegacyRoots +
+                      " volumesOff=" + _disabledVolumes +
+                      " particlesStopped=" + _stoppedParticleIds.Count);
+        }
+
+        void SweepLegacySystems()
+        {
+            KillAllLegacySystems();
+            HideLegacyVisuals();
+            SuppressFogAndParticles();
         }
 
         // ------------------------------------------------ region sync
@@ -156,13 +269,92 @@ namespace GameTycoon.Core
         }
 
         // ------------------------------------------------ matikan sistem lama
-        void DisableLegacyComponents()
+        void KillAllLegacySystems()
         {
-            foreach (var b in FindObjectsByType<BiomeMexico>(FindObjectsInactive.Include, FindObjectsSortMode.None))
-                if (b != null) b.enabled = false;
+            foreach (var b in FindObjectsByType<MonoBehaviour>(
+                         FindObjectsInactive.Include,
+                         FindObjectsSortMode.None))
+            {
+                if (b == null || b == this || !b.enabled) continue;
+                var type = b.GetType();
+                string typeName = type.Name;
+                string fullName = type.FullName ?? typeName;
+                string ns = type.Namespace ?? "";
 
-            foreach (var c in FindObjectsByType<ContinuousMapMexico>(FindObjectsInactive.Include, FindObjectsSortMode.None))
-                if (c != null) c.enabled = false;
+                // Proteksi inti/gameplay/UI selalu menang atas pola.
+                if (b is BuildingBase) continue;
+                if (ns.StartsWith("GameTycoon.UI") ||
+                    ns.StartsWith("UnityEngine.UI") ||
+                    ns.StartsWith("UnityEngine.EventSystems")) continue;
+                if (typeName.EndsWith("UI", StringComparison.Ordinal))
+                    continue;
+                if (typeName.IndexOf("SaveLoad",
+                        StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    typeName.IndexOf("Audio",
+                        StringComparison.OrdinalIgnoreCase) >= 0)
+                    continue;
+
+                bool isProtected = false;
+                for (int i = 0; i < ProtectedTypeNames.Length; i++)
+                    if (typeName == ProtectedTypeNames[i])
+                    { isProtected = true; break; }
+                if (isProtected) continue;
+
+                for (int i = 0; i < LegacyComponentPatterns.Length; i++)
+                {
+                    if (fullName.IndexOf(LegacyComponentPatterns[i],
+                            StringComparison.OrdinalIgnoreCase) < 0)
+                        continue;
+                    b.enabled = false;
+                    _killedLegacyComponents++;
+                    break;
+                }
+            }
+        }
+
+        void SuppressFogAndParticles()
+        {
+            RenderSettings.fog = false;
+
+            foreach (var volume in FindObjectsByType<Volume>(
+                         FindObjectsInactive.Include,
+                         FindObjectsSortMode.None))
+            {
+                if (volume == null || !volume.enabled) continue;
+                volume.enabled = false;
+                _disabledVolumes++;
+            }
+
+            _suppressedParticles.Clear();
+            foreach (var ps in FindObjectsByType<ParticleSystem>(
+                         FindObjectsInactive.Include,
+                         FindObjectsSortMode.None))
+            {
+                if (ps == null) continue;
+                string names = ps.gameObject.name;
+                for (Transform p = ps.transform.parent; p != null;
+                     p = p.parent)
+                    names += "/" + p.name;
+
+                if (!ContainsAny(names, "Sand", "Badai", "Debu",
+                        "Dust", "Fog", "Storm"))
+                    continue;
+
+                _suppressedParticles.Add(ps);
+                if (ps.isPlaying || ps.particleCount > 0)
+                    _stoppedParticleIds.Add(ps.GetInstanceID());
+                ps.Stop(true,
+                    ParticleSystemStopBehavior.StopEmittingAndClear);
+            }
+        }
+
+        static bool ContainsAny(string value, params string[] needles)
+        {
+            for (int i = 0; i < needles.Length; i++)
+                if (value.IndexOf(needles[i],
+                        StringComparison.OrdinalIgnoreCase) >= 0)
+                    return true;
+            return false;
         }
 
         void HideLegacyVisuals()
@@ -184,9 +376,17 @@ namespace GameTycoon.Core
             foreach (var b in FindObjectsByType<BuildingBase>(FindObjectsInactive.Include, FindObjectsSortMode.None))
                 if (b != null) ProtectSubtree(b.transform, exact, ancestors);
 
+            // NavMeshSurface bisa berada di bawah Environment lama;
+            // jangan sampai ikut nonaktif sebelum rebuild.
+            foreach (var s in FindObjectsByType<NavMeshSurface>(
+                         FindObjectsInactive.Include,
+                         FindObjectsSortMode.None))
+                if (s != null) ProtectSubtree(s.transform, exact, ancestors);
+
             var scene = SceneManager.GetActiveScene();
             foreach (var rootGo in scene.GetRootGameObjects())
-                HideRec(rootGo.transform, exact, ancestors);
+                HideRec(rootGo.transform, exact, ancestors,
+                    rootGo.name.StartsWith("Environment"));
         }
 
         static void ProtectExact(Transform t, HashSet<Transform> exact, HashSet<Transform> anc)
@@ -206,7 +406,8 @@ namespace GameTycoon.Core
             }
         }
 
-        void HideRec(Transform parent, HashSet<Transform> exact, HashSet<Transform> anc)
+        void HideRec(Transform parent, HashSet<Transform> exact,
+                     HashSet<Transform> anc, bool forceLegacy = false)
         {
             for (int i = parent.childCount - 1; i >= 0; i--)
             {
@@ -214,24 +415,37 @@ namespace GameTycoon.Core
                 if (ch == null) continue;
                 string n = ch.name;
 
-                if (n == "Ground" || n == "OrganicMapRoot") continue;
-                if (n.StartsWith("ModelHD_Port")) continue;
+                if (n == "Ground" || n.StartsWith("Organic")) continue;
                 if (exact.Contains(ch)) continue;
-                if (anc.Contains(ch)) { HideRec(ch, exact, anc); continue; }
 
-                if (IsLegacyVisual(n))
+                // Environment_Peta1200 berisi ratusan primitif lama
+                // bernama generik (Cube/Cylinder/Semak). Seluruh
+                // subtree-nya legacy kecuali marker/border/reveal/
+                // BuildingBase yang dilindungi di atas.
+                bool childForce = forceLegacy ||
+                                  n.StartsWith("Environment");
+                if (anc.Contains(ch))
                 {
-                    ch.gameObject.SetActive(false);
+                    HideRec(ch, exact, anc, childForce);
                     continue;
                 }
-                HideRec(ch, exact, anc);
+
+                if (childForce || IsLegacyVisual(n))
+                {
+                    if (ch.gameObject.activeSelf)
+                    {
+                        ch.gameObject.SetActive(false);
+                        _hiddenLegacyRoots++;
+                    }
+                    continue;
+                }
+                HideRec(ch, exact, anc, childForce);
             }
         }
 
         static bool IsLegacyVisual(string n)
         {
-            if (n == "Ground" || n == "OrganicMapRoot") return false;
-            if (n.StartsWith("ModelHD_Port")) return false;
+            if (n == "Ground" || n.StartsWith("Organic")) return false;
             if (n.StartsWith("ModelHD_")) return true;
             for (int i = 0; i < LegacyPrefixes.Length; i++)
                 if (n.StartsWith(LegacyPrefixes[i])) return true;
@@ -276,10 +490,6 @@ namespace GameTycoon.Core
             h += Smooth(-140f, -460f, z) * ((n1 - 0.4f) * 10f + n2 * 4f);
             h += (1f - Mathf.Max(desert, sierra)) * ((n2 - 0.5f) * 3.5f);
 
-            float dR = Mathf.Min(Mathf.Abs(z - RiverNorthZ(x)), Mathf.Abs(z - RiverSouthZ(x)));
-            h = Mathf.Lerp(-4.2f, h, Smooth(12f, 36f, dR));
-            h = Mathf.Lerp(-3.5f, h, Smooth(coast - 18f, coast + 32f, x));
-
             float dRoad = Mathf.Min(Mathf.Abs(x - HwyNsX(z)),
                 Mathf.Min(Mathf.Abs(z - HwyEwNorthZ(x)), Mathf.Abs(z - HwyEwSouthZ(x))));
             h = Mathf.Lerp(0.4f, h, Smooth(10f, 28f, dRoad));
@@ -300,6 +510,15 @@ namespace GameTycoon.Core
                 if (f > flat) flat = f;
             }
             h = Mathf.Lerp(h, 0f, flat);
+
+            // Sungai diukir SETELAH plateau agar lembahnya tidak
+            // tertimpa zona datar region (penyebab wedge QA 3A).
+            float dR = Mathf.Min(Mathf.Abs(z - RiverNorthZ(x)),
+                                 Mathf.Abs(z - RiverSouthZ(x)));
+            h = Mathf.Lerp(-4.6f, h, Smooth(14f, 44f, dR));
+
+            // Pantai/laut barat sesudah sungai.
+            h = Mathf.Lerp(-3.5f, h, Smooth(coast - 18f, coast + 32f, x));
             return h;
         }
 
@@ -324,7 +543,7 @@ namespace GameTycoon.Core
             var ground = GameObject.Find("Ground");
             if (ground == null) ground = new GameObject("Ground");
 
-            const int N = 160;
+            const int N = 200;
             var verts = new Vector3[N * N];
             var uvs = new Vector2[N * N];
             var tris = new int[(N - 1) * (N - 1) * 6];
@@ -397,6 +616,8 @@ namespace GameTycoon.Core
             var mr = ground.GetComponent<MeshRenderer>();
             if (mr == null) mr = ground.AddComponent<MeshRenderer>();
             mr.sharedMaterial = mat;
+            mr.shadowCastingMode = ShadowCastingMode.Off;
+            mr.receiveShadows = true;
         }
 
         static Color GroundColor(float x, float z)
@@ -444,13 +665,15 @@ namespace GameTycoon.Core
                 for (float x = -590f; x <= 590f; x += 12f)
                 {
                     float z = north ? RiverNorthZ(x) : RiverSouthZ(x);
-                    mid.Add(new Vector3(x, -1.2f, z));
+                    mid.Add(new Vector3(x, -1.0f, z));
                 }
-                mbWater.AddRibbonFlat(mid, 22f, 0f);
-                mbBank.AddRibbonFlat(Offset(mid, 14f), 7f, 0.55f);
-                mbBank.AddRibbonFlat(Offset(mid, -14f), 7f, 0.55f);
-                mbFoam.AddRibbonFlat(Offset(mid, 10.5f), 1.4f, 0.75f);
-                mbFoam.AddRibbonFlat(Offset(mid, -10.5f), 1.4f, 0.75f);
+                mbWater.AddRibbonFlat(mid, 26f, 0f);
+                // Bank mengikuti lereng terrain hasil ukiran sungai,
+                // bukan pita datar yang menelan air/membuat wedge.
+                mbBank.AddRibbonGround(Offset(mid, 17f), 8f, 0.18f);
+                mbBank.AddRibbonGround(Offset(mid, -17f), 8f, 0.18f);
+                mbFoam.AddRibbonFlat(Offset(mid, 12.2f), 1.6f, 0.15f);
+                mbFoam.AddRibbonFlat(Offset(mid, -12.2f), 1.6f, 0.15f);
             }
 
             var sand = new List<Vector3>();
@@ -524,24 +747,57 @@ namespace GameTycoon.Core
                     z = north ? RiverNorthZ(x) : RiverSouthZ(x);
                     x = HwyNsX(z);
                 }
-                AddBridge(mbConc, mbSteel, mbAsphalt, new Vector3(x, 0f, z), 11f);
+                AddBridge(mbConc, mbSteel, mbAsphalt, mbDash,
+                    new Vector3(x, 0f, z), 10.5f);
             }
 
-            MeshGo(holder, "Aspal", mbAsphalt, Mat("Mat_OrgAsphalt", new Color(0.18f, 0.18f, 0.20f), 0.16f));
-            MeshGo(holder, "Bahu", mbGravel, Mat("Mat_OrgGravel", new Color(0.52f, 0.45f, 0.34f), 0.06f));
-            MeshGo(holder, "Tepi", mbEdge, Mat("Mat_OrgEdge", new Color(0.82f, 0.80f, 0.74f), 0.2f));
-            MeshGo(holder, "Marka", mbDash, Mat("Mat_OrgDash", new Color(0.85f, 0.68f, 0.18f), 0.2f));
-            MeshGo(holder, "BetonJembatan", mbConc, Mat("Mat_OrgConcrete", new Color(0.58f, 0.56f, 0.50f), 0.18f));
-            MeshGo(holder, "BajaJembatan", mbSteel, Mat("Mat_OrgSteel", new Color(0.42f, 0.45f, 0.47f), 0.3f, 0.5f));
+            MeshGo(holder, "Aspal", mbAsphalt, Mat("Mat_OrgAsphalt", new Color(0.18f, 0.18f, 0.20f), 0.16f), true);
+            MeshGo(holder, "Bahu", mbGravel, Mat("Mat_OrgGravel", new Color(0.52f, 0.45f, 0.34f), 0.06f), true);
+            MeshGo(holder, "Tepi", mbEdge, Mat("Mat_OrgEdge", new Color(0.82f, 0.80f, 0.74f), 0.2f), true);
+            MeshGo(holder, "Marka", mbDash, Mat("Mat_OrgDash", new Color(0.85f, 0.68f, 0.18f), 0.2f), true);
+            MeshGo(holder, "BetonJembatan", mbConc, Mat("Mat_OrgConcrete", new Color(0.42f, 0.38f, 0.32f), 0.18f), true);
+            MeshGo(holder, "BajaJembatan", mbSteel, Mat("Mat_OrgSteel", new Color(0.52f, 0.54f, 0.55f), 0.3f, 0.5f), true);
         }
 
         void AddBridge(MeshBuilder conc, MeshBuilder steel, MeshBuilder asphalt,
-                       Vector3 pos, float width)
+                       MeshBuilder dash, Vector3 pos, float width)
         {
-            conc.AddBox(pos + new Vector3(0f, 1.15f, 0f), new Vector3(width, 0.65f, 42f), 0f);
-            asphalt.AddBox(pos + new Vector3(0f, 1.52f, 0f), new Vector3(width - 1.2f, 0.12f, 42f), 0f);
-            steel.AddBox(pos + new Vector3(-(width * 0.5f - 0.25f), 2.15f, 0f), new Vector3(0.3f, 1.2f, 42f), 0f);
-            steel.AddBox(pos + new Vector3(width * 0.5f - 0.25f, 2.15f, 0f), new Vector3(0.3f, 1.2f, 42f), 0f);
+            const float length = 54f;
+            // Dek beton earthy tipis + aspal di atasnya.
+            conc.AddBox(pos + new Vector3(0f, 0.70f, 0f),
+                new Vector3(width, 0.45f, length), 0f);
+            asphalt.AddBox(pos + new Vector3(0f, 0.99f, 0f),
+                new Vector3(width - 1.1f, 0.12f, length), 0f);
+
+            // Garis tepi + marka tengah agar dek terbaca sebagai
+            // jembatan jalan, bukan slab hitam polos dari atas.
+            foreach (float sx in new[] { -1f, 1f })
+                steel.AddBox(pos + new Vector3(sx * 4.45f, 1.08f, 0f),
+                    new Vector3(0.20f, 0.05f, length), 0f);
+            for (float z = -length * 0.5f + 4f;
+                 z <= length * 0.5f - 3f; z += 7f)
+                dash.AddBox(pos + new Vector3(0f, 1.09f, z),
+                    new Vector3(0.35f, 0.05f, 3.2f), 0f);
+
+            // Railing tipis dua sisi: rel atas + tiang berkala.
+            foreach (float sx in new[] { -1f, 1f })
+            {
+                float rx = sx * (width * 0.5f - 0.22f);
+                steel.AddBox(pos + new Vector3(rx, 1.82f, 0f),
+                    new Vector3(0.24f, 0.24f, length), 0f);
+                steel.AddBox(pos + new Vector3(rx, 1.42f, 0f),
+                    new Vector3(0.14f, 0.14f, length), 0f);
+                for (float z = -length * 0.5f + 3f;
+                     z <= length * 0.5f - 2f; z += 6f)
+                    steel.AddBox(pos + new Vector3(rx, 1.46f, z),
+                        new Vector3(0.26f, 0.84f, 0.26f), 0f);
+            }
+
+            // Empat pilar masuk ke sungai/lembah.
+            foreach (float sx in new[] { -1f, 1f })
+            foreach (float sz in new[] { -1f, 1f })
+                conc.AddBox(pos + new Vector3(sx * 3.6f, -1.85f, sz * 11f),
+                    new Vector3(1.25f, 5.3f, 1.25f), 0f);
         }
 
         // ------------------------------------------------ kota organik
@@ -598,6 +854,10 @@ namespace GameTycoon.Core
                     float yaw = -ang * Mathf.Rad2Deg + 90f + (float)(rng.NextDouble() - 0.5) * 30f;
 
                     var wb = walls[rng.Next(0, 4)];
+                    // Plinth/zoclo batu gelap 0,8 m agar dasar rumah
+                    // terbaca di pasir dan atap tidak terlihat melayang.
+                    detail.AddBox(new Vector3(x, 0.4f, z),
+                        new Vector3(w + 0.7f, 0.8f, d + 0.7f), yaw);
                     wb.AddBox(new Vector3(x, hh * 0.5f, z), new Vector3(w, hh, d), yaw);
                     (rng.Next(0, 2) == 0 ? roofA : roofB).AddPrism(new Vector3(x, hh, z), w + 1.1f, d + 1.1f, 1.8f, yaw);
 
@@ -621,13 +881,13 @@ namespace GameTycoon.Core
                 }
             }
 
-            MeshGo(holder, "Dinding1", wall1, Mat("Mat_OrgWall1", new Color(0.84f, 0.78f, 0.65f), 0.12f));
-            MeshGo(holder, "Dinding2", wall2, Mat("Mat_OrgWall2", new Color(0.74f, 0.60f, 0.44f), 0.12f));
-            MeshGo(holder, "Dinding3", wall3, Mat("Mat_OrgWall3", new Color(0.66f, 0.42f, 0.30f), 0.12f));
-            MeshGo(holder, "Dinding4", wall4, Mat("Mat_OrgWall4", new Color(0.48f, 0.55f, 0.58f), 0.12f));
-            MeshGo(holder, "AtapA", roofA, Mat("Mat_OrgRoofA", new Color(0.54f, 0.30f, 0.20f), 0.12f));
-            MeshGo(holder, "AtapB", roofB, Mat("Mat_OrgRoofB", new Color(0.62f, 0.38f, 0.25f), 0.12f));
-            MeshGo(holder, "Detail", detail, Mat("Mat_OrgDetail", new Color(0.22f, 0.20f, 0.18f), 0.16f));
+            MeshGo(holder, "Dinding1", wall1, Mat("Mat_OrgWall1", new Color(0.92f, 0.88f, 0.78f), 0.12f), true);
+            MeshGo(holder, "Dinding2", wall2, Mat("Mat_OrgWall2", new Color(0.80f, 0.64f, 0.46f), 0.12f), true);
+            MeshGo(holder, "Dinding3", wall3, Mat("Mat_OrgWall3", new Color(0.62f, 0.34f, 0.22f), 0.12f), true);
+            MeshGo(holder, "Dinding4", wall4, Mat("Mat_OrgWall4", new Color(0.42f, 0.52f, 0.58f), 0.12f), true);
+            MeshGo(holder, "AtapA", roofA, Mat("Mat_OrgRoofA", new Color(0.54f, 0.30f, 0.20f), 0.12f), true);
+            MeshGo(holder, "AtapB", roofB, Mat("Mat_OrgRoofB", new Color(0.62f, 0.38f, 0.25f), 0.12f), true);
+            MeshGo(holder, "Detail", detail, Mat("Mat_OrgDetail", new Color(0.20f, 0.18f, 0.16f), 0.16f), true);
         }
 
         static bool NearAny(float x, float z, List<Vector3> list, float dist)
@@ -753,11 +1013,11 @@ namespace GameTycoon.Core
                     new Vector3(1.6f, 1.1f, 1.6f) * s, rng.Next(0, 360), 6, 4);
             }
 
-            MeshGo(holder, "Batang", trunk, Mat("Mat_OrgTrunk", new Color(0.28f, 0.20f, 0.13f), 0.1f));
-            MeshGo(holder, "TajukGelap", dark, Mat("Mat_OrgDarkGreen", new Color(0.12f, 0.22f, 0.12f), 0.08f));
-            MeshGo(holder, "TajukZaitun", olive, Mat("Mat_OrgOlive", new Color(0.22f, 0.30f, 0.15f), 0.08f));
-            MeshGo(holder, "Pinus", pine, Mat("Mat_OrgPine", new Color(0.10f, 0.20f, 0.14f), 0.08f));
-            MeshGo(holder, "Semak", scrub, Mat("Mat_OrgScrub", new Color(0.34f, 0.33f, 0.20f), 0.08f));
+            MeshGo(holder, "Batang", trunk, Mat("Mat_OrgTrunk", new Color(0.28f, 0.20f, 0.13f), 0.1f), true);
+            MeshGo(holder, "TajukGelap", dark, Mat("Mat_OrgDarkGreen", new Color(0.12f, 0.22f, 0.12f), 0.08f), true);
+            MeshGo(holder, "TajukZaitun", olive, Mat("Mat_OrgOlive", new Color(0.22f, 0.30f, 0.15f), 0.08f), true);
+            MeshGo(holder, "Pinus", pine, Mat("Mat_OrgPine", new Color(0.10f, 0.20f, 0.14f), 0.08f), true);
+            MeshGo(holder, "Semak", scrub, Mat("Mat_OrgScrub", new Color(0.34f, 0.33f, 0.20f), 0.08f), true);
         }
 
         static void AddTree(MeshBuilder trunk, MeshBuilder dark, MeshBuilder olive,
@@ -861,7 +1121,8 @@ namespace GameTycoon.Core
         // ------------------------------------------------ navmesh
         void RebuildNavMeshIfPossible()
         {
-            var surfaces = FindObjectsByType<NavMeshSurface>(FindObjectsSortMode.None);
+            var surfaces = FindObjectsByType<NavMeshSurface>(
+                FindObjectsInactive.Include, FindObjectsSortMode.None);
             if (surfaces == null || surfaces.Length == 0) return;
             float t0 = Time.realtimeSinceStartup;
             foreach (var s in surfaces)
@@ -912,7 +1173,8 @@ namespace GameTycoon.Core
             return res;
         }
 
-        void MeshGo(Transform parent, string name, MeshBuilder mb, Material mat)
+        void MeshGo(Transform parent, string name, MeshBuilder mb, Material mat,
+                    bool castShadow = false)
         {
             if (mb == null || mb.VertCount == 0) return;
             var go = new GameObject(name);
@@ -920,7 +1182,9 @@ namespace GameTycoon.Core
             go.AddComponent<MeshFilter>().sharedMesh = mb.ToMesh(name);
             var r = go.AddComponent<MeshRenderer>();
             r.sharedMaterial = mat;
-            r.shadowCastingMode = ShadowCastingMode.Off;
+            r.shadowCastingMode = castShadow
+                ? ShadowCastingMode.On
+                : ShadowCastingMode.Off;
             r.receiveShadows = true;
         }
 
