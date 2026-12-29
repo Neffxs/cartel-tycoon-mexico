@@ -26,6 +26,13 @@ namespace GameTycoon.Core
     ///    (barat/timur) untuk bangunan/props kota+rival,
     ///    material cache/share, Cast Shadows off props
     ///    kecil, root kecil terdaftar PropCullingManager.
+    /// Patch15 1.5: combine dipecah per CLUSTER (10 kota,
+    /// 9 rival, port, aerodromo, statis grid 400 m) dengan
+    /// LOD jarak: detail per material hanya aktif dekat
+    /// kamera; jauh diganti proxy 1 mesh/cluster (decimate
+    /// vertex-clustering + atlas tekstur GPU 2048, alpha
+    /// clip, shadow cast off). Shadow detail hanya gedung
+    /// besar; rumah kecil/props/dekorasi shadow off.
     /// Spawn lama konflik (TownAndRivalVisual kota/rival,
     /// SketchfabBestVisual detail kota, Prompt12 cluster
     /// villa/hacienda, NeutralTown/PasarKota/BalaiKota/
@@ -111,6 +118,56 @@ namespace GameTycoon.Core
             new Dictionary<string, CombineBuilder>();
         readonly Dictionary<string, Material> _combineMats =
             new Dictionary<string, Material>();
+        // ---- Patch15 1.5 LOD cluster ----
+        class Cluster
+        {
+            public string Name;
+            public Vector3 Center;
+            public float Radius;
+            public GameObject DetailRoot;
+            public GameObject ProxyRoot;
+            public bool DetailOn;
+            public long DetailTris, ProxyTris;
+            public int DetailRend, ProxyRend;
+        }
+        class ProxyBuilder
+        {
+            public readonly List<Vector3> SumP =
+                new List<Vector3>();
+            public readonly List<Vector3> SumN =
+                new List<Vector3>();
+            public readonly List<Vector2> SumUv =
+                new List<Vector2>();
+            public readonly List<int> Cnt = new List<int>();
+            public readonly List<int> I = new List<int>();
+            public readonly Dictionary<(int, int, int, int),
+                int> Map =
+                new Dictionary<(int, int, int, int), int>();
+        }
+        readonly Dictionary<string, Cluster> _clusters =
+            new Dictionary<string, Cluster>();
+        readonly Dictionary<string, ProxyBuilder> _proxy =
+            new Dictionary<string, ProxyBuilder>();
+        readonly List<GameObject> _farHideTexts =
+            new List<GameObject>();
+        string _cluster = "Umum";
+        float _lodTimer;
+        Camera.MobileIsometricCamera _iso;
+        RenderTexture _atlas;
+        Material _proxyMat;
+        Material _blitMat;
+        UnityEngine.Rendering.CommandBuffer _atlasCb;
+        Mesh _atlasQuad;
+        readonly List<Material> _blitMats =
+            new List<Material>();
+        int _atlasNext;
+        readonly Dictionary<int, Rect> _tiles =
+            new Dictionary<int, Rect>();
+        const int AtlasSize = 2048, TileSize = 96,
+                  TileInset = 8, TilesPerRow = 21;
+        public int ProxyMeshes { get; private set; }
+        public long ProxyTris { get; private set; }
+        public int AtlasTiles => _tiles.Count;
 
         public int CityBuildings { get; private set; }
         public int RivalBases { get; private set; }
@@ -148,6 +205,12 @@ namespace GameTycoon.Core
             {
                 _timer = 1.0f;
                 RefreshRivalMarks();
+            }
+            _lodTimer -= Time.unscaledDeltaTime;
+            if (_lodTimer <= 0f)
+            {
+                _lodTimer = 0.3f;
+                RefreshLod();
             }
         }
 
@@ -220,7 +283,7 @@ namespace GameTycoon.Core
 
         CombineBuilder CB(Material mat, float worldX, bool shadow)
         {
-            string key = (worldX < 0f ? "W|" : "E|") +
+            string key = _cluster + "|" +
                          (shadow ? "S|" : "N|") +
                          mat.GetInstanceID();
             if (!_combine.TryGetValue(key, out var cb))
@@ -269,6 +332,407 @@ namespace GameTycoon.Core
                 for (int i = 0; i < tris.Length; i++)
                     cb.I.Add(baseIdx + tris[i]);
             }
+            AddProxyMesh(mat, mesh, mtx);
+        }
+
+        // ---------------- Patch15 1.5 proxy jauh ----------------
+        float ProxyCell() =>
+            _cluster.StartsWith("Statis") ? 1.25f :
+            _cluster == "Port" || _cluster == "Aero" ? 1.15f :
+            0.95f;
+
+        Rect AtlasTile(Material mat)
+        {
+            int id = mat.GetInstanceID();
+            if (_tiles.TryGetValue(id, out var rect)) return rect;
+            if (_atlas == null)
+            {
+                _atlas = new RenderTexture(AtlasSize, AtlasSize,
+                    0, RenderTextureFormat.ARGB32)
+                {
+                    name = "AtlasProxyM2",
+                    filterMode = FilterMode.Bilinear,
+                    wrapMode = TextureWrapMode.Clamp,
+                    useMipMap = true,
+                    autoGenerateMips = false,
+                };
+                _atlas.Create();
+                // Tile digambar quad via CommandBuffer dengan
+                // Sprites/Default (premultiplied: rgb tekstur
+                // x tint utuh walau alpha tekstur kosong;
+                // alpha hanya dipakai proxy cutout daun).
+                // Shader URP di CommandBuffer mentah menggambar
+                // tekstur bump default (terbukti uji atlas).
+                _blitMat = new Material(Shader.Find(
+                    "Sprites/Default"))
+                    { name = "Mat_BlitAtlasProxy" };
+                _atlasQuad = new Mesh { name = "QuadAtlas" };
+                _atlasQuad.vertices = new[]
+                {
+                    Vector3.zero, Vector3.right,
+                    new Vector3(1f, 1f, 0f), Vector3.up,
+                };
+                _atlasQuad.uv = new[]
+                {
+                    Vector2.zero, Vector2.right,
+                    Vector2.one, Vector2.up,
+                };
+                _atlasQuad.triangles = new[] { 0, 2, 1, 0, 3, 2 };
+                _atlasCb =
+                    new UnityEngine.Rendering.CommandBuffer
+                    { name = "AtlasProxyM2" };
+                _atlasCb.SetRenderTarget(_atlas);
+                _atlasCb.ClearRenderTarget(true, true,
+                                           Color.clear);
+                _atlasCb.SetViewport(new Rect(0, 0,
+                    AtlasSize, AtlasSize));
+                _atlasCb.SetViewProjectionMatrices(
+                    Matrix4x4.identity,
+                    Matrix4x4.Ortho(0, AtlasSize, 0,
+                                    AtlasSize, -1f, 1f));
+            }
+            int idx = _atlasNext++;
+            int col = idx % TilesPerRow;
+            int row = idx / TilesPerRow;
+            int px = col * TileSize + TileInset;
+            int pyBottom = row * TileSize + TileInset;
+            int inner = TileSize - TileInset * 2;
+            rect = new Rect(px / (float)AtlasSize,
+                pyBottom / (float)AtlasSize,
+                inner / (float)AtlasSize,
+                inner / (float)AtlasSize);
+            _tiles[id] = rect;
+            // Gambar tekstur material ke tile (tint baseColor /
+            // emission dibakar; alpha tekstur dipertahankan
+            // untuk alpha-clip daun). Tanpa tekstur: tile
+            // putih ditint warna material.
+            Texture tex = mat.mainTexture;
+            Color tint = mat.HasProperty("_BaseColor")
+                ? mat.GetColor("_BaseColor")
+                : mat.HasProperty("_ShallowColor")
+                    ? mat.GetColor("_ShallowColor")
+                : mat.HasProperty("_DeepColor")
+                    ? mat.GetColor("_DeepColor")
+                : mat.HasProperty("_Color")
+                    ? mat.GetColor("_Color")
+                : mat.HasProperty("_Tint")
+                    ? mat.GetColor("_Tint") : Color.white;
+            if (mat.IsKeywordEnabled("_EMISSION") &&
+                mat.HasProperty("_EmissionColor"))
+            {
+                var em = mat.GetColor("_EmissionColor");
+                tint = new Color(
+                    Mathf.Max(tint.r, Mathf.Min(em.r, 1f)),
+                    Mathf.Max(tint.g, Mathf.Min(em.g, 1f)),
+                    Mathf.Max(tint.b, Mathf.Min(em.b, 1f)), 1f);
+            }
+            tint.a = 1f;
+            // Material instance per tile (MPB diabaikan
+            // SRP Batcher untuk _BaseMap di jalur ini).
+            var bm = new Material(_blitMat);
+            bm.SetColor("_Color", tint);
+            bm.SetTexture("_MainTex",
+                tex != null ? tex : Texture2D.whiteTexture);
+            _blitMats.Add(bm);
+            var mtx = Matrix4x4.TRS(
+                new Vector3(px, pyBottom, 0f),
+                Quaternion.identity,
+                new Vector3(inner, inner, 1f));
+            _atlasCb.DrawMesh(_atlasQuad, mtx, bm, 0, -1);
+            return rect;
+        }
+
+        /// Decimate vertex-clustering per instance ke proxy
+        /// cluster: vertex dalam sel yang sama (per material)
+        /// dirata-rata (posisi/normal/UV atlas), segitiga
+        /// degenerate/detail sangat kecil dibuang. Detail
+        /// dekat kamera tidak disentuh (LOD), jadi UV/normal
+        /// close-up utuh; proxy hanya tampil jauh.
+        void AddProxyMesh(Material mat, Mesh mesh, Matrix4x4 mtx)
+        {
+            if (mat == null || mesh == null) return;
+            var verts = mesh.vertices;
+            if (verts.Length == 0) return;
+            // Detail kecil (tiang pagar, lampu, peti mungil)
+            // hilang di proxy jauh: tidak terlihat zoom-out.
+            Vector3 mn = mtx.MultiplyPoint3x4(verts[0]);
+            Vector3 mx = mn;
+            for (int i = 1; i < verts.Length; i++)
+            {
+                Vector3 w = mtx.MultiplyPoint3x4(verts[i]);
+                mn = Vector3.Min(mn, w);
+                mx = Vector3.Max(mx, w);
+            }
+            Vector3 size = mx - mn;
+            if (size.x < 1.5f && size.y < 1.5f &&
+                size.z < 1.5f && mesh.triangles.Length < 150)
+                return;
+            bool cutout = mat.IsKeywordEnabled(
+                    "_ALPHATEST_ON") ||
+                (mat.HasProperty("_AlphaClip") &&
+                 mat.GetFloat("_AlphaClip") > 0.5f);
+            string pkey = _cluster + (cutout ? "|C" : "|O");
+            if (!_proxy.TryGetValue(pkey, out var pb))
+            {
+                pb = new ProxyBuilder();
+                _proxy[pkey] = pb;
+            }
+            Rect tile = AtlasTile(mat);
+            int tileIdx = _tiles.Count; // pembeda sel saja
+            // Kunci sel memakai id material agar UV antar
+            // material tidak tercampur.
+            int matKey = mat.GetInstanceID();
+            Vector2 uvScale = mat.mainTexture != null
+                ? mat.mainTextureScale : Vector2.one;
+            Vector2 uvOff = mat.mainTexture != null
+                ? mat.mainTextureOffset : Vector2.zero;
+            bool hasTex = mat.mainTexture != null;
+            var norms = mesh.normals;
+            var uvs = mesh.uv;
+            Matrix4x4 nrm = mtx.inverse.transpose;
+            float cell = ProxyCell();
+            var map = new int[verts.Length];
+            for (int i = 0; i < verts.Length; i++)
+            {
+                Vector3 w = mtx.MultiplyPoint3x4(verts[i]);
+                var key = (Mathf.FloorToInt(w.x / cell),
+                           Mathf.FloorToInt(w.y / cell),
+                           Mathf.FloorToInt(w.z / cell), matKey);
+                Vector2 uv;
+                if (hasTex && uvs.Length > i)
+                {
+                    Vector2 t = Vector2.Scale(uvs[i], uvScale)
+                                + uvOff;
+                    t.x -= Mathf.Floor(t.x);
+                    t.y -= Mathf.Floor(t.y);
+                    uv = new Vector2(
+                        tile.x + t.x * tile.width,
+                        tile.y + t.y * tile.height);
+                }
+                else
+                    uv = new Vector2(tile.x + tile.width * 0.5f,
+                                     tile.y + tile.height * 0.5f);
+                Vector3 n = norms.Length > i
+                    ? nrm.MultiplyVector(norms[i]).normalized
+                    : Vector3.up;
+                if (!pb.Map.TryGetValue(key, out int vi))
+                {
+                    vi = pb.Cnt.Count;
+                    pb.Map[key] = vi;
+                    pb.SumP.Add(w);
+                    pb.SumN.Add(n);
+                    pb.SumUv.Add(uv);
+                    pb.Cnt.Add(1);
+                }
+                else
+                {
+                    pb.SumP[vi] += w;
+                    pb.SumN[vi] += n;
+                    pb.SumUv[vi] += uv;
+                    pb.Cnt[vi]++;
+                }
+                map[i] = vi;
+            }
+            for (int sub = 0; sub < mesh.subMeshCount; sub++)
+            {
+                var tris = mesh.GetTriangles(sub);
+                for (int i = 0; i + 2 < tris.Length; i += 3)
+                {
+                    int a = map[tris[i]], b = map[tris[i + 1]],
+                        c = map[tris[i + 2]];
+                    if (a == b || b == c || a == c) continue;
+                    pb.I.Add(a); pb.I.Add(b); pb.I.Add(c);
+                }
+            }
+            _ = tileIdx;
+        }
+
+        Cluster GetCluster(string name, Vector3 center,
+                           float radius)
+        {
+            if (!_clusters.TryGetValue(name, out var cl))
+            {
+                cl = new Cluster
+                {
+                    Name = name, Center = center,
+                    Radius = radius,
+                };
+                var d = new GameObject("M2Detail_" + name);
+                d.transform.SetParent(_root, false);
+                var px = new GameObject("M2Proxy_" + name);
+                px.transform.SetParent(_root, false);
+                cl.DetailRoot = d;
+                cl.ProxyRoot = px;
+                d.SetActive(false);
+                _clusters[name] = cl;
+            }
+            return cl;
+        }
+
+        void SetCluster(string name, Vector3 center,
+                        float radius)
+        {
+            _cluster = name;
+            GetCluster(name, center, radius);
+        }
+
+        Material _proxyMatCutout;
+        Material ProxyMat(bool cutout)
+        {
+            if (cutout && _proxyMatCutout != null)
+                return _proxyMatCutout;
+            if (!cutout && _proxyMat != null) return _proxyMat;
+            var m = new Material(Shader.Find(
+                "Universal Render Pipeline/Lit"))
+                { name = cutout ? "Mat_ProxyAtlasCutoutM2"
+                                : "Mat_ProxyAtlasM2" };
+            m.SetTexture("_BaseMap", _atlas);
+            m.SetColor("_BaseColor", Color.white);
+            m.SetFloat("_Smoothness", 0.06f);
+            m.SetFloat("_Cull", 0f);
+            if (cutout)
+            {
+                m.SetFloat("_AlphaClip", 1f);
+                m.SetFloat("_Cutoff", 0.42f);
+                m.EnableKeyword("_ALPHATEST_ON");
+                _proxyMatCutout = m;
+            }
+            else _proxyMat = m;
+            return m;
+        }
+
+        /// Selesaikan detail+proxy satu cluster, bebaskan
+        /// builder. Proxy = 1 renderer/cluster.
+        void FinishCluster(string name)
+        {
+            var cl = GetCluster(name, Vector3.zero, 100f);
+            var done = new List<string>();
+            foreach (var kv in _combine)
+            {
+                if (!kv.Key.StartsWith(name + "|")) continue;
+                done.Add(kv.Key);
+                var cb = kv.Value;
+                if (cb.I.Count == 0) continue;
+                var mesh = new Mesh
+                {
+                    name = "M2Detail_" + kv.Key,
+                    indexFormat = IndexFormat.UInt32,
+                };
+                mesh.SetVertices(cb.V);
+                mesh.SetNormals(cb.N);
+                mesh.SetTangents(cb.T);
+                mesh.SetUVs(0, cb.Uv);
+                mesh.SetColors(cb.C);
+                mesh.SetTriangles(cb.I, 0);
+                mesh.RecalculateBounds();
+                var go = new GameObject("M2Detail_" + kv.Key);
+                go.transform.SetParent(
+                    cl.DetailRoot.transform, false);
+                go.AddComponent<MeshFilter>().sharedMesh = mesh;
+                var r = go.AddComponent<MeshRenderer>();
+                r.sharedMaterial = _combineMats[kv.Key];
+                r.shadowCastingMode = kv.Key.Contains("|S|")
+                    ? ShadowCastingMode.On
+                    : ShadowCastingMode.Off;
+                r.receiveShadows = true;
+                CombinedMeshes++;
+                CombinedTris += cb.I.Count / 3;
+                cl.DetailRend++;
+                cl.DetailTris += cb.I.Count / 3;
+            }
+            foreach (var k in done)
+            {
+                _combine.Remove(k);
+                _combineMats.Remove(k);
+            }
+            foreach (bool cutout in new[] { false, true })
+            {
+            string pkey = name + (cutout ? "|C" : "|O");
+            if (_proxy.TryGetValue(pkey, out var pb) &&
+                pb.I.Count > 0)
+            {
+                int nv = pb.Cnt.Count;
+                var verts = new Vector3[nv];
+                var norms = new Vector3[nv];
+                var uvs = new Vector2[nv];
+                for (int i = 0; i < nv; i++)
+                {
+                    float inv = 1f / pb.Cnt[i];
+                    verts[i] = pb.SumP[i] * inv;
+                    Vector3 n = pb.SumN[i] * inv;
+                    norms[i] = n.sqrMagnitude > 0.001f
+                        ? n.normalized : Vector3.up;
+                    uvs[i] = pb.SumUv[i] * inv;
+                }
+                var mesh = new Mesh
+                {
+                    name = "M2Proxy_" + name,
+                    indexFormat = IndexFormat.UInt32,
+                };
+                mesh.SetVertices(verts);
+                mesh.SetNormals(norms);
+                mesh.SetUVs(0, uvs);
+                mesh.SetTriangles(pb.I, 0);
+                mesh.RecalculateBounds();
+                var go = new GameObject("M2ProxyMesh_" + name +
+                    (cutout ? "_Cutout" : ""));
+                go.transform.SetParent(
+                    cl.ProxyRoot.transform, false);
+                go.AddComponent<MeshFilter>().sharedMesh = mesh;
+                var r = go.AddComponent<MeshRenderer>();
+                r.sharedMaterial = ProxyMat(cutout);
+                // Proxy jauh: shadow cast off (detail dekat
+                // yang mengecat bayangan gedung besar).
+                r.shadowCastingMode = ShadowCastingMode.Off;
+                r.receiveShadows = true;
+                ProxyMeshes++;
+                ProxyTris += pb.I.Count / 3;
+                cl.ProxyRend++;
+                cl.ProxyTris += pb.I.Count / 3;
+                _proxy.Remove(pkey);
+            }
+            }
+        }
+
+        /// LOD jarak: detail cluster hanya bila zoom dekat
+        /// dan fokus kamera dekat cluster; selain itu proxy
+        /// 1 mesh. Teks papan/label kecil disembunyikan saat
+        /// zoom jauh (tidak terbaca, hemat draw call).
+        public void RefreshLod()
+        {
+            if (_clusters.Count == 0) return;
+            if (_iso == null)
+            {
+                var cam = UnityEngine.Camera.main;
+                if (cam != null)
+                    _iso = cam.GetComponent<
+                        Camera.MobileIsometricCamera>();
+            }
+            float zoom = _iso != null ? _iso.DesiredZoom : 200f;
+            Vector3 focus = _iso != null
+                ? _iso.DesiredTarget : Vector3.zero;
+            int detailClusters = 0;
+            foreach (var cl in _clusters.Values)
+            {
+                float dist = Vector2.Distance(
+                    new Vector2(focus.x, focus.z),
+                    new Vector2(cl.Center.x, cl.Center.z));
+                float limit = cl.Radius + zoom * 0.85f + 60f;
+                bool detail = cl.DetailOn
+                    ? zoom < 380f && dist < limit * 1.15f
+                    : zoom < 340f && dist < limit;
+                if (detail) detailClusters++;
+                if (detail == cl.DetailOn &&
+                    cl.DetailRoot.activeSelf == detail) continue;
+                cl.DetailOn = detail;
+                cl.DetailRoot.SetActive(detail);
+                cl.ProxyRoot.SetActive(!detail);
+            }
+            bool showText = zoom < 430f;
+            foreach (var go in _farHideTexts)
+                if (go != null && go.activeSelf != showText)
+                    go.SetActive(showText);
+            _ = detailClusters;
         }
 
         void AddRenderer(Renderer r, bool shadow)
@@ -302,48 +766,6 @@ namespace GameTycoon.Core
                         r.transform.localToWorldMatrix, shadow);
                 DestroyObj(subMesh);
             }
-        }
-
-        void FinishCombine(string prefix = null)
-        {
-            var done = new List<string>();
-            foreach (var kv in _combine)
-            {
-                if (prefix != null &&
-                    !kv.Key.StartsWith(prefix)) continue;
-                done.Add(kv.Key);
-                var cb = kv.Value;
-                if (cb.I.Count == 0) continue;
-                var mesh = new Mesh
-                {
-                    name = "M2Combine_" + kv.Key,
-                    indexFormat = IndexFormat.UInt32,
-                };
-                mesh.SetVertices(cb.V);
-                mesh.SetNormals(cb.N);
-                mesh.SetTangents(cb.T);
-                mesh.SetUVs(0, cb.Uv);
-                mesh.SetColors(cb.C);
-                mesh.SetTriangles(cb.I, 0);
-                mesh.RecalculateBounds();
-                var go = new GameObject("M2Combine_" + kv.Key);
-                go.transform.SetParent(_root, false);
-                go.AddComponent<MeshFilter>().sharedMesh = mesh;
-                var r = go.AddComponent<MeshRenderer>();
-                r.sharedMaterial = _combineMats[kv.Key];
-                r.shadowCastingMode = kv.Key.Contains("|S|")
-                    ? ShadowCastingMode.On
-                    : ShadowCastingMode.Off;
-                r.receiveShadows = true;
-                CombinedMeshes++;
-                CombinedTris += cb.I.Count / 3;
-            }
-            foreach (var k in done)
-            {
-                _combine.Remove(k);
-                _combineMats.Remove(k);
-            }
-            System.GC.Collect();
         }
 
         static void DestroyObj(Object o)
@@ -391,6 +813,13 @@ namespace GameTycoon.Core
                      r.bounds.min.y < go.transform.position.y + 0.4f);
                 if (slab) DestroyObj(r);
             }
+            // Patch15 1.5: rumah kecil/kendaraan/kaktus
+            // shadow cast off; gedung besar/publik saja.
+            if (key == "brick_house" ||
+                key == "mexican_house_b" ||
+                key == "cactus_pack" ||
+                key.StartsWith("veh_"))
+                shadow = false;
             foreach (var r in
                      go.GetComponentsInChildren<Renderer>(true))
                 if (r.enabled) AddRenderer(r, shadow);
@@ -485,6 +914,7 @@ namespace GameTycoon.Core
             _applied = true; s_applied = true;
             CityBuildings = 0; RivalBases = 0;
             CombinedMeshes = 0; CombinedTris = 0;
+            ProxyMeshes = 0; ProxyTris = 0;
             System.Array.Clear(BuildingsPerCity, 0,
                 BuildingsPerCity.Length);
             var rootGo = new GameObject("MasterOverhaulM2");
@@ -498,22 +928,54 @@ namespace GameTycoon.Core
             _cull = cullGo.transform;
 
             CleanupOld();
-            // Combine per paruh peta + bebaskan builder di
-            // tengah agar puncak memori runtime rendah.
-            foreach (int i in new[] { 0, 3, 4, 7 }) BuildCity(i);
-            foreach (int i in new[] { 0, 3, 7 }) BuildRival(i);
-            BuildPort();
-            FinishCombine("W|");
-            foreach (int i in new[] { 1, 2, 5, 6, 8, 9 })
+            // Patch15 1.5: bangun + selesaikan per cluster
+            // agar builder bebas tiap cluster (puncak memori
+            // rendah) dan LOD bisa tukar detail/proxy.
+            for (int i = 0; i < 10; i++)
+            {
+                SetCluster("Kota" + i,
+                    new Vector3(CityCenters[i].x, 0f,
+                                CityCenters[i].y), 125f);
                 BuildCity(i);
-            foreach (int i in new[] { 1, 2, 5, 6, 8, 9 })
+                FinishCluster("Kota" + i);
+            }
+            for (int i = 0; i < 10; i++)
+            {
+                if (i == 4) continue;
+                SetCluster("Rival" + i,
+                    new Vector3(RivalCenters[i].x, 0f,
+                                RivalCenters[i].y), 60f);
                 BuildRival(i);
+                FinishCluster("Rival" + i);
+            }
+            SetCluster("Port", new Vector3(-520f, 0f, 0f),
+                       95f);
+            BuildPort();
+            FinishCluster("Port");
+            SetCluster("Aero", new Vector3(450f, 0f, 0f),
+                       135f);
             BuildAerodromo();
+            FinishCluster("Aero");
             CombineStaticScene();
-            FinishCombine("E|");
-            FinishCombine();
+            var proxyClusters = new HashSet<string>();
+            foreach (var k in _proxy.Keys)
+                proxyClusters.Add(k.Split('|')[0]);
+            foreach (var name in proxyClusters)
+                FinishCluster(name);
+            foreach (var name in
+                     new List<string>(_clusters.Keys))
+                FinishCluster(name);
+            if (_atlasCb != null)
+            {
+                Graphics.ExecuteCommandBuffer(_atlasCb);
+                _atlasCb.Dispose();
+                _atlasCb = null;
+            }
+            if (_atlas != null) _atlas.GenerateMips();
             DestroyObj(stageGo);
             RefreshRivalMarks();
+            CollectFarHideTexts();
+            RefreshLod();
 
             var culling = FindFirstObjectByType<PropCullingManager>();
             if (culling != null)
@@ -523,13 +985,29 @@ namespace GameTycoon.Core
                 // bangunan combine per paruh tetap tampil.
                 culling.zoomRadiusFactor =
                     Mathf.Min(culling.zoomRadiusFactor, 0.42f);
-                culling.RegisterRoot(_root);
+                // Root LOD tidak didaftarkan: PropCulling
+                // akan melawan tukar detail/proxy RefreshLod.
+                culling.RegisterRoot(_cull);
             }
+            long kotaProxyTris = 0;
+            int kotaProxyRend = 0;
+            foreach (var cl in _clusters.Values)
+                if (cl.Name.StartsWith("Kota"))
+                {
+                    kotaProxyTris += cl.ProxyTris;
+                    kotaProxyRend += cl.ProxyRend;
+                }
             Debug.Log("MASTER2 kotaBangunan=" + CityBuildings +
                       " perKota=" + string.Join(",", BuildingsPerCity) +
                       " markasRival=" + RivalBases +
                       " combineMesh=" + CombinedMeshes +
-                      " combineTris=" + CombinedTris);
+                      " combineTris=" + CombinedTris +
+                      " proxyMesh=" + ProxyMeshes +
+                      " proxyTris=" + ProxyTris +
+                      " kotaProxyRend=" + kotaProxyRend +
+                      " kotaProxyTris=" + kotaProxyTris +
+                      " atlasTiles=" + AtlasTiles +
+                      " clusters=" + _clusters.Count);
         }
 
         /// <summary>E: gabung renderer statis scene lama
@@ -598,13 +1076,51 @@ namespace GameTycoon.Core
                         excluded = true;
                 }
                 if (!inRoot || excluded) continue;
-                AddRenderer(r,
-                    r.shadowCastingMode != ShadowCastingMode.Off);
+                // Patch15 1.5: statis lama per sel grid
+                // 400 m; shadow hanya struktur besar/tinggi
+                // (vegetasi/props kecil shadow off).
+                Vector3 bc = r.bounds.center;
+                int gx = Mathf.Clamp(
+                    Mathf.FloorToInt((bc.x + 600f) / 400f),
+                    0, 2);
+                int gz = Mathf.Clamp(
+                    Mathf.FloorToInt((bc.z + 600f) / 400f),
+                    0, 2);
+                SetCluster("Statis" + gx + "_" + gz,
+                    new Vector3(-400f + gx * 400f, 0f,
+                                -400f + gz * 400f), 290f);
+                Vector3 bs = r.bounds.size;
+                bool bigShadow =
+                    r.shadowCastingMode !=
+                        ShadowCastingMode.Off &&
+                    bs.y > 7f &&
+                    Mathf.Max(bs.x, bs.z) > 6f;
+                AddRenderer(r, bigShadow);
                 DestroyObj(r);
                 combined++;
             }
             Debug.Log("MASTER2_STATIC_COMBINE renderer=" +
                       combined);
+        }
+
+        void CollectFarHideTexts()
+        {
+            _farHideTexts.Clear();
+            foreach (var t in FindObjectsByType<Transform>(
+                         FindObjectsInactive.Include,
+                         FindObjectsSortMode.None))
+            {
+                string n = t.name;
+                if (n.StartsWith("PapanM2_") ||
+                    n.StartsWith("RivalLabelM2_") ||
+                    n == "LabelWaliKota" ||
+                    n == "LabelAsetMewah" ||
+                    n == "LabelKotaNetral" ||
+                    n == "LabelMarkas" ||
+                    n == "BayanganNama" ||
+                    n == "TeksRambu")
+                    _farHideTexts.Add(t.gameObject);
+            }
         }
 
         // ---------------------------------------------- bersih lama
@@ -742,7 +1258,7 @@ namespace GameTycoon.Core
                        Vector3.up * 1.35f,
                        new Vector3(0.22f, 2.7f, 0.22f), yaw);
             AddBox(dark, basePos + Vector3.up * 3.15f,
-                   new Vector3(7.4f, 1.55f, 0.2f), yaw, true);
+                   new Vector3(7.4f, 1.55f, 0.2f), yaw, false);
             AddBox(Mat("Mat_M2_Aksen_" +
                        ColorUtility.ToHtmlStringRGB(accent),
                        accent, 0.2f),
@@ -869,7 +1385,7 @@ namespace GameTycoon.Core
             AddCyl(Hd("Mat_Beton", new Color(0.58f, 0.56f, 0.52f)),
                    new Vector3(plazaC.x, plazaY, plazaC.y),
                    new Vector3(plazaC.x, plazaY + 1.1f, plazaC.y),
-                   5.2f, 14, true);
+                   5.2f, 14, false);
             AddDisc(Mat("Mat_M2_AirMancur",
                     new Color(0.10f, 0.36f, 0.42f), 0.45f),
                     new Vector3(plazaC.x, plazaY + 1.15f, plazaC.y),

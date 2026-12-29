@@ -809,8 +809,11 @@ namespace GameTycoon.Core
             textGo.transform.SetParent(go.transform, false);
             textGo.transform.localPosition =
                 new Vector3(0f, 5.6f, -0.18f);
+            // Patch15 1.5: TextMesh terbaca dari sisi -Z
+            // lokal (menghadap jalan/kamera selatan);
+            // rotasi 180 lama membuatnya mirrored.
             textGo.transform.localRotation =
-                Quaternion.Euler(0f, 180f, 0f);
+                Quaternion.identity;
             var tm = textGo.AddComponent<TextMesh>();
             tm.text = text;
             tm.fontSize = 64;
@@ -1561,6 +1564,21 @@ namespace GameTycoon.Core
             TickTraffic(0f);
         }
 
+        Material _vehicleDetailMat;
+        Material VehicleDetailMat()
+        {
+            if (_vehicleDetailMat != null)
+                return _vehicleDetailMat;
+            var shader = Shader.Find(
+                    "Universal Render Pipeline/Particles/Unlit") ??
+                Shader.Find("Universal Render Pipeline/Unlit");
+            _vehicleDetailMat = new Material(shader)
+                { name = "Mat_DetailKendaraanVertexColor" };
+            _vehicleDetailMat.SetColor("_BaseColor",
+                                       Color.white);
+            return _vehicleDetailMat;
+        }
+
         Vehicle BuildVehicle(Transform parent, string kind, int idx)
         {
             var go = new GameObject("NpcTraffic_" + kind + idx);
@@ -1597,22 +1615,29 @@ namespace GameTycoon.Core
                     carCols[idx % carCols.Length], 0.22f),
             };
             // Patch15 1B: bodi/kabin/bak/kap/lampu statis/roda
-            // digabung jadi 1 mesh per kendaraan (submesh per
-            // material agar warna + emissive lampu tetap utuh).
-            // Lampu darurat tetap 2 renderer emissive terpisah.
-            var builders = new List<KeyValuePair<Material,
-                MeshBuilder>>();
-            MeshBuilder B(Material m)
+            // digabung jadi 1 mesh per kendaraan.
+            // Patch15 1.5: hanya 2 submesh (bodi Lit + detail
+            // vertex-color kaca/krom/ban/lampu) dari 5-6 slot
+            // material; lampu darurat tetap 2 renderer terpisah.
+            var bodyMb = new MeshBuilder();
+            var detailMb = new MeshBuilder();
+            void Kotak(Material m, Vector3 pos, Vector3 size)
             {
-                foreach (var kv in builders)
-                    if (kv.Key == m) return kv.Value;
-                var nb = new MeshBuilder();
-                builders.Add(new KeyValuePair<Material,
-                    MeshBuilder>(m, nb));
-                return nb;
+                if (m == body) { bodyMb.AddBox(pos, size, 0f); return; }
+                Color col = m.HasProperty("_BaseColor")
+                    ? m.GetColor("_BaseColor") : Color.white;
+                if (m.IsKeywordEnabled("_EMISSION") &&
+                    m.HasProperty("_EmissionColor"))
+                {
+                    var em = m.GetColor("_EmissionColor");
+                    col = new Color(
+                        Mathf.Min(Mathf.Max(col.r, em.r), 1f),
+                        Mathf.Min(Mathf.Max(col.g, em.g), 1f),
+                        Mathf.Min(Mathf.Max(col.b, em.b), 1f));
+                }
+                detailMb.CurrentColor = col;
+                detailMb.AddBox(pos, size, 0f);
             }
-            void Kotak(Material m, Vector3 pos, Vector3 size) =>
-                B(m).AddBox(pos, size, 0f);
             float len = kind == "truk" || kind == "pemadam"
                 ? 8.6f : 4.9f;
             float wid = kind == "truk" || kind == "pemadam"
@@ -1707,34 +1732,40 @@ namespace GameTycoon.Core
                 ? 0.62f : 0.46f;
             foreach (float sx in new[] { -1f, 1f })
             foreach (float sz in new[] { -1f, 1f })
-                B(tire).AddWheel(
+            {
+                detailMb.CurrentColor =
+                    tire.GetColor("_BaseColor");
+                detailMb.AddWheel(
                     new Vector3(sx * (wid * 0.5f - 0.1f), wheelR,
                                 sz * len * 0.34f),
                     wheelR, 0.34f);
-            // Satu mesh gabungan, submesh per material.
+            }
+            // Satu mesh gabungan, 2 submesh: bodi + detail
+            // vertex-color.
             var verts = new List<Vector3>();
             var uvs = new List<Vector2>();
-            var mats = new Material[builders.Count];
+            var cols = new List<Color>();
+            verts.AddRange(bodyMb.Verts);
+            uvs.AddRange(bodyMb.Uvs);
+            cols.AddRange(bodyMb.Colors);
+            verts.AddRange(detailMb.Verts);
+            uvs.AddRange(detailMb.Uvs);
+            cols.AddRange(detailMb.Colors);
             var mesh = new Mesh
                 { name = "BodiGabungan_" + kind + idx };
-            for (int i = 0; i < builders.Count; i++)
-            {
-                mats[i] = builders[i].Key;
-                verts.AddRange(builders[i].Value.Verts);
-                uvs.AddRange(builders[i].Value.Uvs);
-            }
             mesh.SetVertices(verts);
             mesh.SetUVs(0, uvs);
-            mesh.subMeshCount = builders.Count;
-            int offset = 0;
-            for (int i = 0; i < builders.Count; i++)
-            {
-                int n = builders[i].Value.Verts.Count;
-                var tris = new int[n];
-                for (int k = 0; k < n; k++) tris[k] = offset + k;
-                mesh.SetTriangles(tris, i);
-                offset += n;
-            }
+            mesh.SetColors(cols);
+            mesh.subMeshCount = 2;
+            var trisBody = new int[bodyMb.Verts.Count];
+            for (int k = 0; k < trisBody.Length; k++)
+                trisBody[k] = k;
+            mesh.SetTriangles(trisBody, 0);
+            var trisDetail = new int[detailMb.Verts.Count];
+            for (int k = 0; k < trisDetail.Length; k++)
+                trisDetail[k] = bodyMb.Verts.Count + k;
+            mesh.SetTriangles(trisDetail, 1);
+            var mats = new[] { body, VehicleDetailMat() };
             mesh.RecalculateNormals();
             mesh.RecalculateBounds();
             var bodyGo = new GameObject(
@@ -1970,8 +2001,11 @@ namespace GameTycoon.Core
         {
             readonly List<Vector3> _v = new List<Vector3>();
             readonly List<Vector2> _uv = new List<Vector2>();
+            readonly List<Color> _c = new List<Color>();
             public List<Vector3> Verts => _v;
             public List<Vector2> Uvs => _uv;
+            public List<Color> Colors => _c;
+            public Color CurrentColor = Color.white;
 
             public Mesh ToMesh(string name)
             {
@@ -1980,6 +2014,7 @@ namespace GameTycoon.Core
                     mesh.indexFormat = IndexFormat.UInt32;
                 mesh.SetVertices(_v);
                 mesh.SetUVs(0, _uv);
+                if (_c.Count == _v.Count) mesh.SetColors(_c);
                 var tris = new int[_v.Count];
                 for (int i = 0; i < tris.Length; i++) tris[i] = i;
                 mesh.triangles = tris;
@@ -1999,6 +2034,8 @@ namespace GameTycoon.Core
                 _v.Add(a); _v.Add(b); _v.Add(c);
                 _uv.Add(Vector2.zero); _uv.Add(Vector2.right);
                 _uv.Add(Vector2.up);
+                _c.Add(CurrentColor); _c.Add(CurrentColor);
+                _c.Add(CurrentColor);
             }
 
             public void AddTri(Vector3 a, Vector3 b, Vector3 c) =>
