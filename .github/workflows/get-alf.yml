@@ -1,0 +1,18 @@
+name: Get Unity ALF
+on:
+  workflow_dispatch: {}
+jobs:
+  get-alf:
+    runs-on: ubuntu-latest
+    container:
+      image: unityci/editor:ubuntu-6000.3.31f1-android-3
+    steps:
+      - name: Generate ALF file
+        run: |
+          unity-editor -batchmode -nographics -quit -createManualActivationFile || true
+          ls -la
+      - name: Upload ALF artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Unity-ALF-File
+          path: "*.alf"
