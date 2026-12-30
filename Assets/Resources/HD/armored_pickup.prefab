@@ -1,0 +1,160 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &4252810531329223115
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 883023314997265393}
+  m_Layer: 0
+  m_Name: ModelHD_armored_pickup_quaternius
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!4 &883023314997265393
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 4252810531329223115}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children:
+  - {fileID: 6967987721228214296}
+  m_Father: {fileID: 7518642126357074135}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!1 &7421479699373948729
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 7518642126357074135}
+  m_Layer: 0
+  m_Name: armored_pickup
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!4 &7518642126357074135
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 7421479699373948729}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children:
+  - {fileID: 883023314997265393}
+  m_Father: {fileID: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!1001 &996373356284745789
+PrefabInstance:
+  m_ObjectHideFlags: 0
+  serializedVersion: 2
+  m_Modification:
+    serializedVersion: 3
+    m_TransformParent: {fileID: 883023314997265393}
+    m_Modifications:
+    - target: {fileID: -8907092629638749103, guid: 811b6356f045e9be38707402e57a00ac, type: 3}
+      propertyPath: 'm_Materials.Array.data[0]'
+      value: 
+      objectReference: {fileID: 2100000, guid: 1eb7553ffd8370f8fb2cafcbe92d8dba, type: 2}
+    - target: {fileID: -4404817774465732672, guid: 811b6356f045e9be38707402e57a00ac, type: 3}
+      propertyPath: 'm_Materials.Array.data[0]'
+      value: 
+      objectReference: {fileID: 2100000, guid: 1eb7553ffd8370f8fb2cafcbe92d8dba, type: 2}
+    - target: {fileID: -338272859716522551, guid: 811b6356f045e9be38707402e57a00ac, type: 3}
+      propertyPath: 'm_Materials.Array.data[0]'
+      value: 
+      objectReference: {fileID: 2100000, guid: 1eb7553ffd8370f8fb2cafcbe92d8dba, type: 2}
+    - target: {fileID: -293203802875518696, guid: 811b6356f045e9be38707402e57a00ac, type: 3}
+      propertyPath: m_Name
+      value: armored_pickup_quaternius
+      objectReference: {fileID: 0}
+    - target: {fileID: 1289952580022871053, guid: 811b6356f045e9be38707402e57a00ac, type: 3}
+      propertyPath: 'm_Materials.Array.data[0]'
+      value: 
+      objectReference: {fileID: 2100000, guid: 1eb7553ffd8370f8fb2cafcbe92d8dba, type: 2}
+    - target: {fileID: 3267815946082723773, guid: 811b6356f045e9be38707402e57a00ac, type: 3}
+      propertyPath: 'm_Materials.Array.data[0]'
+      value: 
+      objectReference: {fileID: 2100000, guid: ff68dc68a05b5ee73bc452e142e49b7e, type: 2}
+    - target: {fileID: 7881466077556996133, guid: 811b6356f045e9be38707402e57a00ac, type: 3}
+      propertyPath: m_LocalScale.x
+      value: 1.1988076
+      objectReference: {fileID: 0}
+    - target: {fileID: 7881466077556996133, guid: 811b6356f045e9be38707402e57a00ac, type: 3}
+      propertyPath: m_LocalScale.y
+      value: 1.1988076
+      objectReference: {fileID: 0}
+    - target: {fileID: 7881466077556996133, guid: 811b6356f045e9be38707402e57a00ac, type: 3}
+      propertyPath: m_LocalScale.z
+      value: 1.1988076
+      objectReference: {fileID: 0}
+    - target: {fileID: 7881466077556996133, guid: 811b6356f045e9be38707402e57a00ac, type: 3}
+      propertyPath: m_LocalPosition.x
+      value: -0.00000047683716
+      objectReference: {fileID: 0}
+    - target: {fileID: 7881466077556996133, guid: 811b6356f045e9be38707402e57a00ac, type: 3}
+      propertyPath: m_LocalPosition.y
+      value: 0.0071160793
+      objectReference: {fileID: 0}
+    - target: {fileID: 7881466077556996133, guid: 811b6356f045e9be38707402e57a00ac, type: 3}
+      propertyPath: m_LocalPosition.z
+      value: -0.18654561
+      objectReference: {fileID: 0}
+    - target: {fileID: 7881466077556996133, guid: 811b6356f045e9be38707402e57a00ac, type: 3}
+      propertyPath: m_LocalRotation.w
+      value: 1
+      objectReference: {fileID: 0}
+    - target: {fileID: 7881466077556996133, guid: 811b6356f045e9be38707402e57a00ac, type: 3}
+      propertyPath: m_LocalRotation.x
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 7881466077556996133, guid: 811b6356f045e9be38707402e57a00ac, type: 3}
+      propertyPath: m_LocalRotation.y
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 7881466077556996133, guid: 811b6356f045e9be38707402e57a00ac, type: 3}
+      propertyPath: m_LocalRotation.z
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 7881466077556996133, guid: 811b6356f045e9be38707402e57a00ac, type: 3}
+      propertyPath: m_LocalEulerAnglesHint.x
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 7881466077556996133, guid: 811b6356f045e9be38707402e57a00ac, type: 3}
+      propertyPath: m_LocalEulerAnglesHint.y
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 7881466077556996133, guid: 811b6356f045e9be38707402e57a00ac, type: 3}
+      propertyPath: m_LocalEulerAnglesHint.z
+      value: 0
+      objectReference: {fileID: 0}
+    m_RemovedComponents: []
+    m_RemovedGameObjects: []
+    m_AddedGameObjects: []
+    m_AddedComponents: []
+  m_SourcePrefab: {fileID: -3199799093341109342, guid: 811b6356f045e9be38707402e57a00ac, type: 3}
+--- !u!4 &6967987721228214296 stripped
+Transform:
+  m_CorrespondingSourceObject: {fileID: 7881466077556996133, guid: 811b6356f045e9be38707402e57a00ac, type: 3}
+  m_PrefabInstance: {fileID: 996373356284745789}
+  m_PrefabAsset: {fileID: 0}

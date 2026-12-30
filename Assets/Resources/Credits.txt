@@ -1,0 +1,120 @@
+CARTEL TYCOON MEXICO - CREDITS ASET PIHAK KETIGA
+
+== CC-BY 3.0 (atribusi wajib, https://creativecommons.org/licenses/by/3.0/) ==
+- Drone (quad-rotor drone) - NateGazzard - https://poly.pizza/m/DNbUoMtG3H
+- Submarine - Poly by Google - https://poly.pizza/m/8PgPdFGg3MO
+- Sea Plane - Neil M - https://poly.pizza/m/5xG_QGFWF99
+- Airplane (biplane) - Poly by Google - https://poly.pizza/m/6D4MwQoxK-K
+- Prickly pear cactus - Poly by Google - https://poly.pizza/m/47Af27jQemx
+- Casino - Poly by Google - https://poly.pizza/m/ch4RRNmqTUI
+- Club (nightclub) - Poly by Google - https://poly.pizza/m/bnNROJXnfsP
+- Cactus - Poly by Google - https://poly.pizza/m/9UCcl_W0Xq3
+- Warehouse - Lavender Harmony - https://poly.pizza/m/fsxbktzB1zo
+- Greenhouse - J-Toastie - https://poly.pizza/m/exys3emjr1
+- Helicopter - jeremy - https://poly.pizza/m/eb7b31pjGtQ
+- Small Airplane - Vojtech Balak - https://poly.pizza/m/7cvx6ex-xfL
+Perubahan: skala/pivot dinormalisasi, material dikonversi ke URP Lit,
+warna disesuaikan tema earthy. Detail lengkap: ExternalAssets/CREDITS.md
+dan ExternalAssets/HD_Models/CREDITS_HD.md.
+
+== CC0 1.0 (atribusi tidak wajib, dicatat sukarela) ==
+Prompt12 tekstur PBR 1K + foliage alpha:
+- ambientCG Grass004, Ground103, Ground092A, Ground097, Gravel043,
+  Rock029, Asphalt031 - https://ambientcg.com (CC0)
+- Poly Haven worn_cracked_plaster (Amal Kumar), clay_plaster
+  (Amal Kumar), white_stucco_02 (Dimitrios Savva),
+  clay_roof_tiles_02 (Amal Kumar) - https://polyhaven.com (CC0)
+- Poly Haven island_tree_01 leaves (Rob Tuytel, Rico Cilliers),
+  jacaranda_tree leaves (Rico Cilliers, Rob Tuytel),
+  pine_tree_01 twig (Rob Tuytel, Rico Cilliers) - hanya texture
+  maps daun, model pohon penuh tidak dipakai.
+Detail: ExternalAssets/Prompt12_CC0/CREDITS_PROMPT12.md
+Model HD CC0: Kenney, Quaternius, Kit Cidade Low Poly
+(Kayque Rotondo & Claudia Dias Roxinol), Isa Lousberg, kazuma,
+cg_world via Poly Pizza/GitHub - detail di CREDITS_HD.md.
+
+== Belum terpasang (perlu import manual dengan login) ==
+Paket Unity Asset Store Free berikut TIDAK bisa diunduh tanpa
+Unity ID dan belum terpasang; alternatif CC0 di atas dipakai:
+Simple Water Shader URP (IgniteCoders), Free Pack - Water Shader
+URP (PolyOne Studio), Yughues Free Palm Trees (Nobiax), Free Trees
+(Ada_King), Free Shipping Containers (Calvin Weibel), Free Pickup
+Truck (Padia 3D), Industrial Small Truck Free + Mini Cargo Truck
+(Macrobian Games). Unity Warehouse/Factory (Unity Technologies
+Japan) HDRP saja, tidak cocok URP mobile. Model Sketchfab
+CC0/CC-BY juga memerlukan akun untuk download.
+
+== Percobaan import Asset Store 2026-12-28 ==
+Tujuh paket Free sudah ditambahkan ke My Assets (EULA disetujui):
+Simple Water Shader URP (IgniteCoders), Free Pack - Water Shader
+URP (PolyOne Studio), Yughues Free Palm Trees (Nobiax), Free Trees
+(Ada_King), Free Shipping Containers (Calvin Weibel), Free Pickup
+Truck (Padia 3D), Mini Cargo Truck (Macrobian Games).
+Unduh via Unity Editor CLI/Package Manager di mesin ini GAGAL:
+sesi Editor batchmode tidak login (UnityConnect loggedIn=False,
+AssetStoreClient LoggedIn=False, tidak ada saved session), walau
+Unity CLI signed in dan lisensi Personal + Asset Store aktif.
+Paket BELUM terpasang; alternatif CC0 Prompt12 tetap dipakai.
+Import manual: buka proyek di Unity Editor GUI, login Unity ID,
+Window > Package Manager > My Assets > Download > Import.
+
+== Sketchfab CC Attribution (CC-BY, terpasang 2026-12-28) ==
+Tekstur semua diturunkan maks 1024 (1K) sebelum impor.
+- Cactus Pack - YadroGames - https://sketchfab.com/3d-models/cactus-pack-588596f1601d48e6ad4cb24b31c3f33c
+- Venezuelan architecture - DanielMoreno - https://sketchfab.com/3d-models/venezuelan-architecture-3d42957fc7b043749d323d05f7e4ca00
+- CASAS DE PUEBLO ESPANOL ULTRA LOW POLY PACK - Ramon D. Carretero - https://sketchfab.com/3d-models/casas-de-pueblo-espanol-ultra-low-poly-pack-37870c4cf7d044e7bc171f6124d70269
+- Colonial House - luahart - https://sketchfab.com/3d-models/colonial-house-e5e7aac667844ee2803bafcf384c08a0
+- 2019 Ford Ranger Raptor CIVIL - TSB3DMODELS - https://sketchfab.com/3d-models/2019-ford-ranger-raptor-civil-cities-skylines-c2d4113e6acd401cb1999f81bb318325
+  Catatan: bentuk pickup generik, badge merek tidak terbaca
+  dari kamera game; nilai ulang risiko merek sebelum rilis.
+- LCT 3000 '07 - Daniel Zhabotinsky - https://sketchfab.com/3d-models/lct-3000-07-low-poly-model-3be03b6a43aa41898c9ca806b8787052
+- Urban '10 - Daniel Zhabotinsky - https://sketchfab.com/3d-models/urban-10-low-poly-model-2866efdfa943484391ef8313768e074d
+- Illinois '90 Police Cruiser - Daniel Zhabotinsky - https://sketchfab.com/3d-models/illinois-90-police-cruiser-low-poly-model-dc81625478a744649b210c7f248b0b6a
+- Generic Civil Service Vehicles Pack (fire truck) - Comrade1280 - https://sketchfab.com/3d-models/generic-civil-service-vehicles-pack-8ff2a13f30914932a70c7950cfa58465
+Ditolak setelah QA visual: Low poly cactus pack - alex-toma
+(warna neon polos tanpa tekstur) - tidak dipasang.
+
+== Sketchfab rumah/bangunan detail CC-BY (terpasang 2026-12-29) ==
+Varian tekstur 1K diunduh; terpasang maks 1024, Italian
+dikompres ke 512 (68 tekstur) agar ringan di mobile.
+- Old Industrial Building - Hrvoje Wachter - https://sketchfab.com/3d-models/old-industrial-building-0dafa7aaadfd4666bb4a32776c84b14e
+- San Vicente del Valle - Mokan - https://sketchfab.com/3d-models/san-vicente-del-valle-mix-7c180782e9554abcbd63d9c098df7bac
+- House_oil_painted - landout - https://sketchfab.com/3d-models/house-oil-painted-983b263d4c65458ab4bc4b7b921491c1
+- XX century italian house - yarogor - https://sketchfab.com/3d-models/xx-century-italian-house-4c0c8c1244b84e3b97288867f47f5f04
+Ditolak setelah QA visual: Old Mexican Building Facade -
+Notoir.xyz (dinding fasad tipis, belakang bolong) -
+https://sketchfab.com/3d-models/old-mexican-building-facade-50k-mp-6db7aa6a02384b5caf00591e8ee9b248
+
+== Master Overhaul Tahap 1 Sketchfab CC-BY (etalase 2026-12-29) ==
+Varian tekstur 1K diunduh; terpasang maks 1024, market dan
+props_pack dikompres ke 512 (banyak tekstur) agar ringan.
+- Police Station - VertexForge - CC-BY - https://sketchfab.com/3d-models/police-station-4dfba1abaff74c38a016396a92e6a195
+- Fire Station No. 1 - CommonSpence - CC-BY - https://sketchfab.com/3d-models/fire-station-no-1-87edf04deb28434993274d9f05070865
+- Old Western Bank with Interior - Elvair Lima - CC-BY - https://sketchfab.com/3d-models/old-western-bank-with-interior-low-poly-e55eb272bc1440bf93e5dc10ccf73698
+- Rauma Town Hall - Karumaki - CC-BY - https://sketchfab.com/3d-models/rauma-town-hall-e2c47838ebde464bbcea521c0ff5ce9e
+- Old Street Store - wand3rer - CC-BY - https://sketchfab.com/3d-models/old-street-store-cef6c4e0794e4c4f9e7d6921d1605ebd
+- Mexican House 3 - Hollow_Soul_09 - CC-BY - https://sketchfab.com/3d-models/mexican-house-3-8f7b73d6ba1e4642b3230ed15f3db421
+  Catatan QA: jendela magenta dari tekstur, ditandai GAGAL QA.
+- Mexican House 4 - Hollow_Soul_09 - CC-BY - https://sketchfab.com/3d-models/mexican-house-4-39e4bd5bc7cd4fd8857cc2dd1c437fd3
+- Warehouses - 99.Miles - CC-BY - https://sketchfab.com/3d-models/warehouses-e6e105d35b3f486292c42ffa52f363c0
+- Watchtower - Mehdi Shahsavan - CC-BY - https://sketchfab.com/3d-models/watchtower-bda39e79dbfa4976b1791b6b1f58259c
+- Classic Shipping Container - Sebastian Webster - CC-BY - https://sketchfab.com/3d-models/classic-shipping-container-freegameready-772f4be391a245f699c54e6cf157c58d
+- Hangar - nermin - CC-BY - https://sketchfab.com/3d-models/hangar-64f7d287f5274029bc29755a9839ebbf
+- Rock Boulder Game Ready Asset - Aparicio Silva - CC-BY - https://sketchfab.com/3d-models/rock-boulder-game-ready-asset-0079cb0e717c4aeebe6bca21ec21b0d9
+- PBR Street Props Pack - MadeByYeshe - CC-BY - https://sketchfab.com/3d-models/pbr-street-props-pack-game-ready-8013d8e6af4645d1a7c3d5b24054bfc8
+Gagal download (tidak ada kandidat layak): mid-rise A/B,
+cargo ship, pesawat kecil.
+
+== Tes low poly Sketchfab CC-BY (etalase 2026-12-29) ==
+Tekstur terpasang maks 1024, URP Lit doff.
+- Stylized Building - Drawnah - CC-BY - https://sketchfab.com/3d-models/stylized-building-dc08f559b10749c995fd099da10c07a7
+  Slab jalan/props entorno dibuang saat normalisasi.
+- MG Building Asset - Artise1 - CC-BY - https://sketchfab.com/3d-models/mg-building-asset-2992eb17776d4f43884a481cc0c22633
+- Mexican House 3 - Hollow_Soul_09 - CC-BY - https://sketchfab.com/3d-models/mexican-house-3-8f7b73d6ba1e4642b3230ed15f3db421
+  Catatan QA: jendela magenta dari tekstur, sama seperti mexican_house_a.
+
+== Pengganti low poly Sketchfab CC-BY (etalase 2026-12-29) ==
+Tekstur terpasang maks 1024, URP Lit doff, poles earthy ringan
+pada warna material (tekstur asli tidak diubah).
+- Low Poly Apartment Building - gluttonia - CC-BY - https://sketchfab.com/3d-models/low-poly-apartment-building-3a3ff43aadd64349abf306217fb199c3
+- Low-poly Brick House - Vitalii.Sandula - CC-BY - https://sketchfab.com/3d-models/low-poly-brick-house-ea82ea891829493aadeea889cd473e89

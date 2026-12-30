@@ -1,0 +1,160 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &495861843526980219
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 5521247694494944462}
+  m_Layer: 0
+  m_Name: ModelHD_suv_luxury_kenney
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!4 &5521247694494944462
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 495861843526980219}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children:
+  - {fileID: 6915990551397312809}
+  m_Father: {fileID: 9151401688477219871}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!1 &2479896146988092276
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 9151401688477219871}
+  m_Layer: 0
+  m_Name: suv_luxury
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!4 &9151401688477219871
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 2479896146988092276}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children:
+  - {fileID: 5521247694494944462}
+  m_Father: {fileID: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!1001 &3478002728501333325
+PrefabInstance:
+  m_ObjectHideFlags: 0
+  serializedVersion: 2
+  m_Modification:
+    serializedVersion: 3
+    m_TransformParent: {fileID: 5521247694494944462}
+    m_Modifications:
+    - target: {fileID: -4865637679215322388, guid: 76dd357d24e220763855bc78c43a926c, type: 3}
+      propertyPath: 'm_Materials.Array.data[0]'
+      value: 
+      objectReference: {fileID: 2100000, guid: 546d421cb1c8dfe549c3f118feddd081, type: 2}
+    - target: {fileID: -1171268168264981404, guid: 76dd357d24e220763855bc78c43a926c, type: 3}
+      propertyPath: m_LocalScale.x
+      value: 2.245614
+      objectReference: {fileID: 0}
+    - target: {fileID: -1171268168264981404, guid: 76dd357d24e220763855bc78c43a926c, type: 3}
+      propertyPath: m_LocalScale.y
+      value: 2.245614
+      objectReference: {fileID: 0}
+    - target: {fileID: -1171268168264981404, guid: 76dd357d24e220763855bc78c43a926c, type: 3}
+      propertyPath: m_LocalScale.z
+      value: 2.245614
+      objectReference: {fileID: 0}
+    - target: {fileID: -1171268168264981404, guid: 76dd357d24e220763855bc78c43a926c, type: 3}
+      propertyPath: m_LocalPosition.x
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: -1171268168264981404, guid: 76dd357d24e220763855bc78c43a926c, type: 3}
+      propertyPath: m_LocalPosition.y
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: -1171268168264981404, guid: 76dd357d24e220763855bc78c43a926c, type: 3}
+      propertyPath: m_LocalPosition.z
+      value: -0.056140423
+      objectReference: {fileID: 0}
+    - target: {fileID: -1171268168264981404, guid: 76dd357d24e220763855bc78c43a926c, type: 3}
+      propertyPath: m_LocalRotation.w
+      value: 1
+      objectReference: {fileID: 0}
+    - target: {fileID: -1171268168264981404, guid: 76dd357d24e220763855bc78c43a926c, type: 3}
+      propertyPath: m_LocalRotation.x
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: -1171268168264981404, guid: 76dd357d24e220763855bc78c43a926c, type: 3}
+      propertyPath: m_LocalRotation.y
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: -1171268168264981404, guid: 76dd357d24e220763855bc78c43a926c, type: 3}
+      propertyPath: m_LocalRotation.z
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: -1171268168264981404, guid: 76dd357d24e220763855bc78c43a926c, type: 3}
+      propertyPath: m_LocalEulerAnglesHint.x
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: -1171268168264981404, guid: 76dd357d24e220763855bc78c43a926c, type: 3}
+      propertyPath: m_LocalEulerAnglesHint.y
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: -1171268168264981404, guid: 76dd357d24e220763855bc78c43a926c, type: 3}
+      propertyPath: m_LocalEulerAnglesHint.z
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: -598565917994732038, guid: 76dd357d24e220763855bc78c43a926c, type: 3}
+      propertyPath: m_Name
+      value: suv_luxury_kenney
+      objectReference: {fileID: 0}
+    - target: {fileID: 831497840104797306, guid: 76dd357d24e220763855bc78c43a926c, type: 3}
+      propertyPath: 'm_Materials.Array.data[0]'
+      value: 
+      objectReference: {fileID: 2100000, guid: 546d421cb1c8dfe549c3f118feddd081, type: 2}
+    - target: {fileID: 2688643594296372550, guid: 76dd357d24e220763855bc78c43a926c, type: 3}
+      propertyPath: 'm_Materials.Array.data[0]'
+      value: 
+      objectReference: {fileID: 2100000, guid: 546d421cb1c8dfe549c3f118feddd081, type: 2}
+    - target: {fileID: 2791438715206711846, guid: 76dd357d24e220763855bc78c43a926c, type: 3}
+      propertyPath: 'm_Materials.Array.data[0]'
+      value: 
+      objectReference: {fileID: 2100000, guid: 546d421cb1c8dfe549c3f118feddd081, type: 2}
+    - target: {fileID: 8618271461618643551, guid: 76dd357d24e220763855bc78c43a926c, type: 3}
+      propertyPath: 'm_Materials.Array.data[0]'
+      value: 
+      objectReference: {fileID: 2100000, guid: 546d421cb1c8dfe549c3f118feddd081, type: 2}
+    m_RemovedComponents: []
+    m_RemovedGameObjects: []
+    m_AddedGameObjects: []
+    m_AddedComponents: []
+  m_SourcePrefab: {fileID: -3757420262532974218, guid: 76dd357d24e220763855bc78c43a926c, type: 3}
+--- !u!4 &6915990551397312809 stripped
+Transform:
+  m_CorrespondingSourceObject: {fileID: -1171268168264981404, guid: 76dd357d24e220763855bc78c43a926c, type: 3}
+  m_PrefabInstance: {fileID: 3478002728501333325}
+  m_PrefabAsset: {fileID: 0}
