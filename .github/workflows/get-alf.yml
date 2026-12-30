@@ -5,7 +5,7 @@ jobs:
   get-alf:
     runs-on: ubuntu-latest
     container:
-      image: unityci/editor:ubuntu-6000.3.31f1-android-3
+      image: unityci/editor:6000.0.31f1-android-3
     steps:
       - name: Generate ALF file
         run: |
