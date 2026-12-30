@@ -167,6 +167,9 @@ namespace GameTycoon.Core
 
             RebuildNavMeshIfPossible();
 
+            // Optimize: Combine meshes by material to reduce draw calls
+            CombineMeshesByMaterial(_root);
+
             // Sapu final pada frame yang sama, SEBELUM frame
             // berikutnya: delta besar sesudah rebuild sinkron tidak
             // memberi kesempatan bootstrap tertunda (mis.
@@ -176,6 +179,9 @@ namespace GameTycoon.Core
 
             var culling = FindFirstObjectByType<PropCullingManager>();
             if (culling != null) culling.RegisterRoot(_root);
+
+            // Register gameplay markers for distance culling
+            RegisterGameplayMarkersForCulling(culling);
 
             Debug.Log("ORGANIC_LEGACY_SWEEP killed=" +
                       _killedLegacyComponents +
@@ -472,29 +478,99 @@ namespace GameTycoon.Core
             return t * t * (3f - 2f * t);
         }
 
+        /// <summary>
+        /// Multi-octave FBM noise untuk terrain organik.
+        /// Returns value in [-1, 1] range.
+        /// </summary>
+        static float Fbm(float x, float z, int octaves, float frequency, float lacunarity, float persistence)
+        {
+            float sum = 0f;
+            float amp = 1f;
+            float freq = frequency;
+            float maxAmp = 0f;
+            for (int i = 0; i < octaves; i++)
+            {
+                sum += Mathf.PerlinNoise(x * freq, z * freq) * amp;
+                maxAmp += amp;
+                amp *= persistence;
+                freq *= lacunarity;
+            }
+            return sum / maxAmp;
+        }
+
+        /// <summary>
+        /// Ridge noise untuk punggung gunung tajam.
+        /// </summary>
+        static float Ridge(float x, float z, int octaves, float frequency, float lacunarity, float persistence)
+        {
+            float sum = 0f;
+            float amp = 1f;
+            float freq = frequency;
+            float maxAmp = 0f;
+            for (int i = 0; i < octaves; i++)
+            {
+                float n = Mathf.PerlinNoise(x * freq, z * freq);
+                n = 1f - Mathf.Abs(n * 2f - 1f);
+                n = n * n;
+                sum += n * amp;
+                maxAmp += amp;
+                amp *= persistence;
+                freq *= lacunarity;
+            }
+            return sum / maxAmp;
+        }
+
         public static float HeightAt(float x, float z)
         {
             EnsureRegions();
 
             float coast = CoastX(z);
             float h = 2f;
-            float n1 = Mathf.PerlinNoise(x * 0.0055f + 11f, z * 0.0055f + 5f);
-            float n2 = Mathf.PerlinNoise(x * 0.018f + 3f, z * 0.018f + 17f);
-            float ridge = 1f - Mathf.Abs(n1 * 2f - 1f);
 
-            float desert = Smooth(130f, 300f, z);
-            float sierra = Smooth(180f, 520f, x + 50f * Mathf.Sin(z * 0.006f));
+            // Base continental noise (large scale)
+            float baseNoise = Fbm(x * 0.0018f + 100f, z * 0.0018f + 200f, 3, 1f, 2.0f, 0.5f);
+            h += baseNoise * 6f;
 
-            h += desert * ((n1 - 0.5f) * 14f + (n2 - 0.5f) * 4f);
-            h += sierra * (8f + ridge * 30f + n2 * 7f);
-            h += Smooth(-140f, -460f, z) * ((n1 - 0.4f) * 10f + n2 * 4f);
-            h += (1f - Mathf.Max(desert, sierra)) * ((n2 - 0.5f) * 3.5f);
+            // Desert region: rolling dunes + rocky outcrops
+            float desertMask = Smooth(130f, 300f, z);
+            if (desertMask > 0.05f)
+            {
+                float dunes = Fbm(x * 0.008f + 50f, z * 0.006f + 80f, 4, 1f, 2.1f, 0.55f);
+                float rocky = Ridge(x * 0.015f + 30f, z * 0.015f + 60f, 3, 1f, 2.2f, 0.5f);
+                h += desertMask * (dunes * 12f + rocky * 8f);
+            }
 
+            // Sierra region: mountain ridges + valleys
+            float sierraMask = Smooth(180f, 520f, x + 50f * Mathf.Sin(z * 0.006f));
+            if (sierraMask > 0.05f)
+            {
+                float ridges = Ridge(x * 0.012f + 10f, z * 0.012f + 40f, 5, 1f, 2.0f, 0.45f);
+                float valleys = Fbm(x * 0.009f + 200f, z * 0.009f + 300f, 4, 1f, 2.1f, 0.5f);
+                h += sierraMask * (ridges * 45f + valleys * 10f);
+            }
+
+            // Southern hills
+            float southMask = Smooth(-140f, -460f, z);
+            if (southMask > 0.05f)
+            {
+                float hills = Fbm(x * 0.01f + 400f, z * 0.01f + 500f, 3, 1f, 2.0f, 0.5f);
+                h += southMask * hills * 14f;
+            }
+
+            // Central lowlands: gentle undulations
+            float centralMask = 1f - Mathf.Max(desertMask, Mathf.Max(sierraMask, southMask));
+            if (centralMask > 0.05f)
+            {
+                float gentle = Fbm(x * 0.006f + 600f, z * 0.006f + 700f, 3, 1f, 2.0f, 0.5f);
+                h += centralMask * gentle * 5f;
+            }
+
+            // Road flattening
             float dRoad = Mathf.Min(Mathf.Abs(x - HwyNsX(z)),
                 Mathf.Min(Mathf.Abs(z - HwyEwNorthZ(x)), Mathf.Abs(z - HwyEwSouthZ(x))));
             h = Mathf.Lerp(0.4f, h, Smooth(10f, 28f, dRoad));
 
-            // Zona bangun datar y=0 tepat; transisi keluar organik lebar.
+            // Buildable zones flat at y=0 with organic transition
             float flat = 0f;
             for (int i = 0; i < _centers.Length; i++)
             {
@@ -505,20 +581,28 @@ namespace GameTycoon.Core
                 if (ox <= 0f && oz <= 0f) { flat = 1f; break; }
 
                 float dOut = Mathf.Sqrt(ox * ox + oz * oz);
-                float warp = (n2 - 0.5f) * 28f;
-                float f = 1f - Smooth(0f, 78f, Mathf.Max(0f, dOut + warp));
+                float warp = (baseNoise - 0.5f) * 35f;
+                float f = 1f - Smooth(0f, 90f, Mathf.Max(0f, dOut + warp));
                 if (f > flat) flat = f;
             }
             h = Mathf.Lerp(h, 0f, flat);
 
-            // Sungai diukir SETELAH plateau agar lembahnya tidak
-            // tertimpa zona datar region (penyebab wedge QA 3A).
+            // Rivers carved AFTER plateau so valleys aren't flattened by zones
             float dR = Mathf.Min(Mathf.Abs(z - RiverNorthZ(x)),
                                  Mathf.Abs(z - RiverSouthZ(x)));
             h = Mathf.Lerp(-4.6f, h, Smooth(14f, 44f, dR));
 
-            // Pantai/laut barat sesudah sungai.
-            h = Mathf.Lerp(-3.5f, h, Smooth(coast - 18f, coast + 32f, x));
+            // Coast/sea transition - wider, smoother blend
+            h = Mathf.Lerp(-3.5f, h, Smooth(coast - 28f, coast + 45f, x));
+
+            // Terrain skirt / border mountains at map edges (800x800 map = ±600 usable)
+            float edgeDist = Mathf.Max(Mathf.Abs(x) - 570f, Mathf.Abs(z) - 570f);
+            if (edgeDist > 0f)
+            {
+                float edgeNoise = Ridge(x * 0.02f + 800f, z * 0.02f + 900f, 4, 1f, 2.0f, 0.5f);
+                h += Smooth(0f, 60f, edgeDist) * edgeNoise * 35f;
+            }
+
             return h;
         }
 
@@ -622,29 +706,110 @@ namespace GameTycoon.Core
 
         static Color GroundColor(float x, float z)
         {
-            float n1 = Mathf.PerlinNoise(x * 0.01f + 21f, z * 0.01f + 4f);
-            float n2 = Mathf.PerlinNoise(x * 0.035f + 7f, z * 0.035f + 13f);
+            // Multi-octave color variation matching terrain
+            float baseN = Fbm(x * 0.003f + 1000f, z * 0.003f + 1100f, 3, 1f, 2.0f, 0.5f);
+            float detailN1 = Mathf.PerlinNoise(x * 0.012f + 21f, z * 0.012f + 4f);
+            float detailN2 = Mathf.PerlinNoise(x * 0.04f + 7f, z * 0.04f + 13f);
+            float rockyN = Ridge(x * 0.02f + 50f, z * 0.02f + 80f, 3, 1f, 2.0f, 0.5f);
 
-            Color valley = Color.Lerp(new Color(0.24f, 0.33f, 0.16f), new Color(0.34f, 0.42f, 0.20f), n1);
-            Color desert = Color.Lerp(new Color(0.66f, 0.50f, 0.32f), new Color(0.74f, 0.58f, 0.38f), n1);
-            Color sierra = Color.Lerp(new Color(0.25f, 0.30f, 0.18f), new Color(0.40f, 0.38f, 0.30f), n2);
+            // Biome base colors - warmer, more natural palette
+            Color valleyGrass = Color.Lerp(new Color(0.22f, 0.35f, 0.14f), new Color(0.32f, 0.44f, 0.18f), detailN1);
+            Color valleyRocky = Color.Lerp(new Color(0.38f, 0.34f, 0.26f), new Color(0.46f, 0.40f, 0.30f), rockyN);
+            
+            // Warm terracotta/ochre desert sand (not bright yellow)
+            Color desertSand = Color.Lerp(
+                new Color(0.68f, 0.48f, 0.28f),  // terracotta
+                new Color(0.76f, 0.55f, 0.35f),  // warm ochre
+                detailN1
+            );
+            Color desertRocky = Color.Lerp(
+                new Color(0.58f, 0.42f, 0.30f),
+                new Color(0.65f, 0.48f, 0.34f),
+                rockyN
+            );
+            
+            // Sierra: darker, cooler tones with rocky variation
+            Color sierraBase = Color.Lerp(
+                new Color(0.20f, 0.26f, 0.16f),
+                new Color(0.34f, 0.32f, 0.24f),
+                detailN2
+            );
+            Color sierraRocky = Color.Lerp(
+                new Color(0.32f, 0.30f, 0.22f),
+                new Color(0.42f, 0.38f, 0.28f),
+                rockyN
+            );
 
-            float desertMask = Smooth(120f, 300f, z + (n2 - 0.5f) * 60f);
-            float sierraMask = Smooth(170f, 480f, x + (n1 - 0.5f) * 90f);
+            // Southern hills
+            Color southGrass = Color.Lerp(
+                new Color(0.26f, 0.32f, 0.18f),
+                new Color(0.35f, 0.40f, 0.22f),
+                detailN1
+            );
 
-            Color c = Color.Lerp(valley, desert, desertMask);
-            c = Color.Lerp(c, sierra, sierraMask * 0.85f);
+            float desertMask = Smooth(120f, 300f, z + (detailN2 - 0.5f) * 60f);
+            float sierraMask = Smooth(170f, 480f, x + (detailN1 - 0.5f) * 90f);
+            float southMask = Smooth(-140f, -460f, z);
+            float centralMask = 1f - Mathf.Max(desertMask, Mathf.Max(sierraMask, southMask));
 
+            Color c = valleyGrass;
+            c = Color.Lerp(c, valleyRocky, rockyN * 0.4f);
+            
+            if (desertMask > 0.05f)
+            {
+                Color desertBlend = Color.Lerp(desertSand, desertRocky, rockyN * 0.5f);
+                c = Color.Lerp(c, desertBlend, desertMask);
+            }
+            if (sierraMask > 0.05f)
+            {
+                Color sierraBlend = Color.Lerp(sierraBase, sierraRocky, rockyN * 0.6f);
+                c = Color.Lerp(c, sierraBlend, sierraMask * 0.9f);
+            }
+            if (southMask > 0.05f)
+            {
+                c = Color.Lerp(c, southGrass, southMask);
+            }
+
+            // River banks - lush vegetation
             float dR = Mathf.Min(Mathf.Abs(z - RiverNorthZ(x)), Mathf.Abs(z - RiverSouthZ(x)));
-            c = Color.Lerp(c, new Color(0.26f, 0.38f, 0.18f), (1f - Mathf.Clamp01((dR - 10f) / 35f)) * 0.5f);
+            float riverInfluence = 1f - Mathf.Clamp01((dR - 8f) / 30f);
+            if (riverInfluence > 0f)
+            {
+                Color riverColor = new Color(0.18f, 0.35f, 0.14f);
+                c = Color.Lerp(c, riverColor, riverInfluence * 0.55f);
+            }
 
+            // Coast transition - smooth blend to warm sand
             float coast = CoastX(z);
-            float sand = 1f - Mathf.Clamp01((x - coast) / 45f);
-            c = Color.Lerp(c, new Color(0.80f, 0.70f, 0.50f), sand * 0.9f);
-            if (x < coast - 8f)
-                c = Color.Lerp(c, new Color(0.18f, 0.36f, 0.38f), Mathf.Clamp01((coast - 8f - x) / 45f));
+            float coastDist = x - coast;
+            float sandBlend = 1f - Mathf.Clamp01(coastDist / 55f);
+            if (sandBlend > 0f)
+            {
+                // Warm beach sand
+                Color beachSand = Color.Lerp(
+                    new Color(0.78f, 0.65f, 0.42f),
+                    new Color(0.84f, 0.72f, 0.50f),
+                    detailN1
+                );
+                c = Color.Lerp(c, beachSand, sandBlend * 0.85f);
+            }
+            // Shallow water color blend
+            if (coastDist < -5f)
+            {
+                float waterBlend = Mathf.Clamp01((-5f - coastDist) / 50f);
+                Color shallowWater = new Color(0.22f, 0.42f, 0.44f);
+                c = Color.Lerp(c, shallowWater, waterBlend * 0.7f);
+            }
+            // Deep water
+            if (coastDist < -35f)
+            {
+                float deepBlend = Mathf.Clamp01((-35f - coastDist) / 60f);
+                Color deepWater = new Color(0.10f, 0.28f, 0.32f);
+                c = Color.Lerp(c, deepWater, deepBlend);
+            }
 
-            return c * (0.92f + n2 * 0.14f);
+            // Subtle global variation
+            return c * (0.94f + baseN * 0.1f);
         }
 
         // ------------------------------------------------ air & pantai
@@ -658,6 +823,7 @@ namespace GameTycoon.Core
             var mbFoam = new MeshBuilder();
             var mbSand = new MeshBuilder();
             var mbShallow = new MeshBuilder();
+            var mbDeep = new MeshBuilder();
 
             foreach (bool north in new[] { true, false })
             {
@@ -676,25 +842,30 @@ namespace GameTycoon.Core
                 mbFoam.AddRibbonFlat(Offset(mid, -12.2f), 1.6f, 0.15f);
             }
 
+            // Coast with smooth, organic transition - higher resolution sampling
             var sand = new List<Vector3>();
             var shallow = new List<Vector3>();
             var foam = new List<Vector3>();
-            for (float z = -600f; z <= 600f; z += 12f)
+            var deep = new List<Vector3>();
+            for (float z = -600f; z <= 600f; z += 6f) // 2x density for smoother curves
             {
                 float cx = CoastX(z);
-                sand.Add(new Vector3(cx + 8f, 0f, z));
-                shallow.Add(new Vector3(cx - 28f, -0.9f, z));
-                foam.Add(new Vector3(cx - 3f, -0.5f, z));
+                sand.Add(new Vector3(cx + 6f, 0.05f, z));
+                shallow.Add(new Vector3(cx - 22f, -0.7f, z));
+                foam.Add(new Vector3(cx - 2f, -0.3f, z));
+                deep.Add(new Vector3(cx - 55f, -2.5f, z));
             }
-            mbSand.AddRibbonGround(sand, 44f, 0.12f);
-            mbShallow.AddRibbonFlat(shallow, 46f, 0f);
-            mbFoam.AddRibbonFlat(foam, 3.2f, 0.25f);
+            mbSand.AddRibbonGround(sand, 38f, 0.1f);
+            mbShallow.AddRibbonFlat(shallow, 52f, 0f);
+            mbFoam.AddRibbonFlat(foam, 2.8f, 0.22f);
+            mbDeep.AddRibbonFlat(deep, 120f, 0f);
 
             MeshGo(holder, "SungaiAir", mbWater, Mat("Mat_OrgWater", new Color(0.13f, 0.43f, 0.50f), 0.6f));
             MeshGo(holder, "SungaiBank", mbBank, Mat("Mat_OrgBank", new Color(0.50f, 0.44f, 0.30f), 0.08f));
             MeshGo(holder, "SungaiFoam", mbFoam, Mat("Mat_OrgFoam", new Color(0.85f, 0.92f, 0.90f), 0.2f, 0f, 0.55f));
             MeshGo(holder, "PantaiPasir", mbSand, Mat("Mat_OrgSand", new Color(0.82f, 0.72f, 0.52f), 0.08f));
-            MeshGo(holder, "AirDangkal", mbShallow, Mat("Mat_OrgShallow", new Color(0.38f, 0.68f, 0.66f), 0.4f, 0f, 0.65f));
+            MeshGo(holder, "AirDangkal", mbShallow, Mat("Mat_OrgShallow", new Color(0.28f, 0.52f, 0.54f), 0.4f, 0f, 0.65f));
+            MeshGo(holder, "AirDalam", mbDeep, Mat("Mat_OrgDeep", new Color(0.08f, 0.24f, 0.30f), 0.8f, 0f, 1f));
         }
 
         // ------------------------------------------------ jalan raya
@@ -747,8 +918,9 @@ namespace GameTycoon.Core
                     z = north ? RiverNorthZ(x) : RiverSouthZ(x);
                     x = HwyNsX(z);
                 }
-                AddBridge(mbConc, mbSteel, mbAsphalt, mbDash,
-                    new Vector3(x, 0f, z), 10.5f);
+                Vector3 bridgePos = new Vector3(x, 0f, z);
+                AddBridge(mbConc, mbSteel, mbAsphalt, mbDash, mbGravel, mbEdge,
+                    bridgePos, 10.5f, north);
             }
 
             MeshGo(holder, "Aspal", mbAsphalt, Mat("Mat_OrgAsphalt", new Color(0.18f, 0.18f, 0.20f), 0.16f), true);
@@ -760,44 +932,95 @@ namespace GameTycoon.Core
         }
 
         void AddBridge(MeshBuilder conc, MeshBuilder steel, MeshBuilder asphalt,
-                       MeshBuilder dash, Vector3 pos, float width)
+                       MeshBuilder dash, MeshBuilder gravel, MeshBuilder edge,
+                       Vector3 pos, float width, bool north)
         {
             const float length = 54f;
-            // Dek beton earthy tipis + aspal di atasnya.
+            const float approachLen = 8f; // approach ramp overlap 2-3m + extra for smooth transition
+            
+            // === DECK: Light gray asphalt (not dark concrete) ===
+            // Concrete base
             conc.AddBox(pos + new Vector3(0f, 0.70f, 0f),
                 new Vector3(width, 0.45f, length), 0f);
-            asphalt.AddBox(pos + new Vector3(0f, 0.99f, 0f),
-                new Vector3(width - 1.1f, 0.12f, length), 0f);
+            // Light gray asphalt deck surface
+            asphalt.AddBox(pos + new Vector3(0f, 1.00f, 0f),
+                new Vector3(width - 0.8f, 0.15f, length), 0f);
 
-            // Garis tepi + marka tengah agar dek terbaca sebagai
-            // jembatan jalan, bukan slab hitam polos dari atas.
+            // === APPROACH RAMPS: Extend 2-3m overlap onto road surface ===
+            float approachOverlap = 2.5f;
+            float totalApproach = approachLen + approachOverlap;
+            
+            // North approach (z+ direction)
+            asphalt.AddBox(pos + new Vector3(0f, 0.95f, length * 0.5f + totalApproach * 0.5f),
+                new Vector3(width - 0.8f, 0.15f, totalApproach), 0f);
+            // Gravel shoulders on approach
+            gravel.AddBox(pos + new Vector3(width * 0.5f - 1.5f, 0.4f, length * 0.5f + totalApproach * 0.5f),
+                new Vector3(3.0f, 0.3f, totalApproach), 0f);
+            gravel.AddBox(pos + new Vector3(-width * 0.5f + 1.5f, 0.4f, length * 0.5f + totalApproach * 0.5f),
+                new Vector3(3.0f, 0.3f, totalApproach), 0f);
+            // Edge lines on approach
+            edge.AddBox(pos + new Vector3(width * 0.5f - 0.16f, 0.55f, length * 0.5f + totalApproach * 0.5f),
+                new Vector3(0.32f, 0.1f, totalApproach), 0f);
+            edge.AddBox(pos + new Vector3(-width * 0.5f + 0.16f, 0.55f, length * 0.5f + totalApproach * 0.5f),
+                new Vector3(0.32f, 0.1f, totalApproach), 0f);
+
+            // South approach (z- direction)
+            asphalt.AddBox(pos + new Vector3(0f, 0.95f, -length * 0.5f - totalApproach * 0.5f),
+                new Vector3(width - 0.8f, 0.15f, totalApproach), 0f);
+            gravel.AddBox(pos + new Vector3(width * 0.5f - 1.5f, 0.4f, -length * 0.5f - totalApproach * 0.5f),
+                new Vector3(3.0f, 0.3f, totalApproach), 0f);
+            gravel.AddBox(pos + new Vector3(-width * 0.5f + 1.5f, 0.4f, -length * 0.5f - totalApproach * 0.5f),
+                new Vector3(3.0f, 0.3f, totalApproach), 0f);
+            edge.AddBox(pos + new Vector3(width * 0.5f - 0.16f, 0.55f, -length * 0.5f - totalApproach * 0.5f),
+                new Vector3(0.32f, 0.1f, totalApproach), 0f);
+            edge.AddBox(pos + new Vector3(-width * 0.5f + 0.16f, 0.55f, -length * 0.5f - totalApproach * 0.5f),
+                new Vector3(0.32f, 0.1f, totalApproach), 0f);
+
+            // === MARKINGS: Yellow/white lines on deck ===
+            // Edge lines (white)
             foreach (float sx in new[] { -1f, 1f })
-                steel.AddBox(pos + new Vector3(sx * 4.45f, 1.08f, 0f),
-                    new Vector3(0.20f, 0.05f, length), 0f);
-            for (float z = -length * 0.5f + 4f;
-                 z <= length * 0.5f - 3f; z += 7f)
+                dash.AddBox(pos + new Vector3(sx * (width * 0.5f - 0.4f), 1.08f, 0f),
+                    new Vector3(0.15f, 0.03f, length), 0f);
+            // Center dashed line (yellow)
+            for (float z = -length * 0.5f + 3f;
+                 z <= length * 0.5f - 3f; z += 6f)
                 dash.AddBox(pos + new Vector3(0f, 1.09f, z),
-                    new Vector3(0.35f, 0.05f, 3.2f), 0f);
+                    new Vector3(0.3f, 0.03f, 3f), 0f);
 
-            // Railing tipis dua sisi: rel atas + tiang berkala.
+            // === RAILINGS: Clear side railings (not solid black blocks) ===
             foreach (float sx in new[] { -1f, 1f })
             {
-                float rx = sx * (width * 0.5f - 0.22f);
-                steel.AddBox(pos + new Vector3(rx, 1.82f, 0f),
-                    new Vector3(0.24f, 0.24f, length), 0f);
-                steel.AddBox(pos + new Vector3(rx, 1.42f, 0f),
-                    new Vector3(0.14f, 0.14f, length), 0f);
-                for (float z = -length * 0.5f + 3f;
-                     z <= length * 0.5f - 2f; z += 6f)
-                    steel.AddBox(pos + new Vector3(rx, 1.46f, z),
-                        new Vector3(0.26f, 0.84f, 0.26f), 0f);
+                float rx = sx * (width * 0.5f - 0.3f);
+                // Top rail - light gray steel
+                steel.AddBox(pos + new Vector3(rx, 1.65f, 0f),
+                    new Vector3(0.12f, 0.12f, length), 0f);
+                // Mid rail
+                steel.AddBox(pos + new Vector3(rx, 1.25f, 0f),
+                    new Vector3(0.08f, 0.08f, length), 0f);
+                // Posts every 4m
+                for (float z = -length * 0.5f + 2f;
+                     z <= length * 0.5f - 2f; z += 4f)
+                    steel.AddBox(pos + new Vector3(rx, 1.25f, z),
+                        new Vector3(0.14f, 0.6f, 0.14f), 0f);
+                // Approach railings
+                for (float z = length * 0.5f + 2f; z <= length * 0.5f + totalApproach - 2f; z += 4f)
+                    steel.AddBox(pos + new Vector3(rx, 1.05f, z),
+                        new Vector3(0.14f, 0.6f, 0.14f), 0f);
+                for (float z = -length * 0.5f - totalApproach + 2f; z <= -length * 0.5f - 2f; z += 4f)
+                    steel.AddBox(pos + new Vector3(rx, 1.05f, z),
+                        new Vector3(0.14f, 0.6f, 0.14f), 0f);
             }
 
-            // Empat pilar masuk ke sungai/lembah.
+            // === PIERS: Tapered concrete piers ===
             foreach (float sx in new[] { -1f, 1f })
             foreach (float sz in new[] { -1f, 1f })
                 conc.AddBox(pos + new Vector3(sx * 3.6f, -1.85f, sz * 11f),
                     new Vector3(1.25f, 5.3f, 1.25f), 0f);
+            // Pier caps
+            foreach (float sx in new[] { -1f, 1f })
+            foreach (float sz in new[] { -1f, 1f })
+                conc.AddBox(pos + new Vector3(sx * 3.6f, 1.1f, sz * 11f),
+                    new Vector3(1.4f, 0.3f, 1.4f), 0f);
         }
 
         // ------------------------------------------------ kota organik
@@ -820,6 +1043,7 @@ namespace GameTycoon.Core
             var roofA = new MeshBuilder();
             var roofB = new MeshBuilder();
             var detail = new MeshBuilder();
+            var plaza = new MeshBuilder(); // alun-alun/plaza center
             var walls = new[] { wall1, wall2, wall3, wall4 };
 
             var rng = new System.Random(7411);
@@ -828,34 +1052,84 @@ namespace GameTycoon.Core
             {
                 Vector2 c = _centers[r];
                 Vector2 h = _halves[r];
-                int target = Mathf.Clamp(Mathf.RoundToInt((h.x + h.y) * 0.14f), 24, 42);
+                int target = Mathf.Clamp(Mathf.RoundToInt((h.x + h.y) * 0.18f), 30, 55); // more houses
                 int placed = 0, attempts = 0;
 
-                while (placed < target && attempts < 500)
+                // Alun-alun/plaza di tengah kota
+                float plazaSize = Mathf.Min(h.x, h.y) * 0.35f;
+                plaza.AddBox(new Vector3(c.x, 0.15f, c.y),
+                    new Vector3(plazaSize, 0.3f, plazaSize), 0f);
+                // Tile pattern untuk plaza
+                for (float px = -plazaSize * 0.45f; px <= plazaSize * 0.45f; px += plazaSize * 0.2f)
+                    for (float pz = -plazaSize * 0.45f; pz <= plazaSize * 0.45f; pz += plazaSize * 0.2f)
+                        plaza.AddBox(new Vector3(c.x + px, 0.18f, c.y + pz),
+                            new Vector3(plazaSize * 0.09f, 0.05f, plazaSize * 0.09f), 0f);
+
+                // Organic cluster menggunakan Poisson-disc-like sampling dengan density falloff
+                var candidates = new List<Vector2>();
+                var active = new List<Vector2>();
+                
+                // Seed dengan beberapa titik dekat center (dense core)
+                for (int seed = 0; seed < 8; seed++)
                 {
-                    attempts++;
+                    float ang = seed * Mathf.PI * 0.25f + rng.NextDouble() * 0.3f;
+                    float rad = 12f + (float)rng.NextDouble() * 18f;
+                    candidates.Add(new Vector2(c.x + Mathf.Cos(ang) * rad, c.y + Mathf.Sin(ang) * rad));
+                }
+                // Tambah kandidat random di area buildable
+                for (int i = 0; i < 200; i++)
+                {
                     float ang = (float)(rng.NextDouble() * Math.PI * 2f);
-                    float rad = 0.52f + (float)rng.NextDouble() * 0.38f;
-                    float x = c.x + Mathf.Cos(ang) * rad * (h.x - 14f);
-                    float z = c.y + Mathf.Sin(ang) * rad * (h.y - 14f);
+                    float rad = 0.3f + (float)rng.NextDouble() * 0.65f;
+                    float x = c.x + Mathf.Cos(ang) * rad * (h.x - 10f);
+                    float z = c.y + Mathf.Sin(ang) * rad * (h.y - 10f);
+                    candidates.Add(new Vector2(x, z));
+                }
 
-                    if (Mathf.Abs(x - c.x) > h.x - 12f || Mathf.Abs(z - c.y) > h.y - 12f) continue;
+                // Shuffle candidates
+                for (int i = candidates.Count - 1; i > 0; i--)
+                {
+                    int j = rng.Next(i + 1);
+                    (candidates[i], candidates[j]) = (candidates[j], candidates[i]);
+                }
 
+                float minDist = 10f; // minimum jarak antar rumah
+                float plazaRadius = plazaSize * 0.6f;
+
+                foreach (var cand in candidates)
+                {
+                    if (placed >= target) break;
+                    attempts++;
+                    if (attempts > 2000) break;
+
+                    float x = cand.x, z = cand.y;
+
+                    // Bounds check
+                    if (Mathf.Abs(x - c.x) > h.x - 8f || Mathf.Abs(z - c.y) > h.y - 8f) continue;
+
+                    // Plaza radius - keep clear for plaza
                     float dc = Mathf.Sqrt((x - c.x) * (x - c.x) + (z - c.y) * (z - c.y));
-                    if (dc < 42f) continue; // sisakan tengah untuk marker/reveal/player
-                    if (NearHighway(x, z, 16f)) continue;
-                    if (NearAny(x, z, _occupied, 24f)) continue;
-                    if (NearAny(x, z, _housePos, 15f)) continue;
+                    if (dc < plazaRadius) continue;
 
-                    float w = 6.8f + (float)rng.NextDouble() * 4.2f;
-                    float d = 5.8f + (float)rng.NextDouble() * 3.2f;
-                    float hh = 3.8f + (float)rng.NextDouble() * 2.0f;
-                    if (rng.NextDouble() < 0.2) hh += 2.8f;
-                    float yaw = -ang * Mathf.Rad2Deg + 90f + (float)(rng.NextDouble() - 0.5) * 30f;
+                    // Density falloff: higher density near center, sparser at edges
+                    float density = Mathf.Lerp(1f, 0.25f, Mathf.Clamp01(dc / (Mathf.Max(h.x, h.y) * 0.7f)));
+                    if (rng.NextDouble() > density) continue; // reject based on distance from center
+
+                    if (NearHighway(x, z, 14f)) continue;
+                    if (NearAny(x, z, _occupied, 20f)) continue;
+                    if (NearAny(x, z, _housePos, minDist)) continue;
+
+                    // Orient rumah mengikuti kontur (menghadap ke center/plaza)
+                    float toCenterAng = Mathf.Atan2(c.y - z, c.x - x);
+                    float yaw = toCenterAng * Mathf.Rad2Deg + (float)(rng.NextDouble() - 0.5) * 25f;
+
+                    float w = 5.5f + (float)rng.NextDouble() * 4.5f;
+                    float d = 5.0f + (float)rng.NextDouble() * 3.5f;
+                    float hh = 3.5f + (float)rng.NextDouble() * 2.5f;
+                    if (dc < plazaRadius * 2f && rng.NextDouble() < 0.15f) hh += 3f; // taller near plaza
 
                     var wb = walls[rng.Next(0, 4)];
-                    // Plinth/zoclo batu gelap 0,8 m agar dasar rumah
-                    // terbaca di pasir dan atap tidak terlihat melayang.
+                    // Plinth/zoclo batu gelap 0,8 m agar dasar rumah terbaca di pasir
                     detail.AddBox(new Vector3(x, 0.4f, z),
                         new Vector3(w + 0.7f, 0.8f, d + 0.7f), yaw);
                     wb.AddBox(new Vector3(x, hh * 0.5f, z), new Vector3(w, hh, d), yaw);
@@ -872,15 +1146,57 @@ namespace GameTycoon.Core
                     _housePos.Add(new Vector3(x, 0f, z));
                     placed++;
 
-                    if (rng.NextDouble() < 0.5)
+                    if (rng.NextDouble() < 0.4)
                     {
                         float ta = (float)(rng.NextDouble() * Math.PI * 2f);
-                        float tr = 6f + (float)rng.NextDouble() * 8f;
+                        float tr = 5f + (float)rng.NextDouble() * 7f;
                         _townTrees.Add(new Vector3(x + Mathf.Cos(ta) * tr, 0f, z + Mathf.Sin(ta) * tr));
+                    }
+                }
+
+                // Secondary pass: fill gaps near placed houses (organic growth)
+                for (int pass = 0; pass < 2 && placed < target; pass++)
+                {
+                    var existing = new List<Vector3>(_housePos);
+                    foreach (var hp in existing)
+                    {
+                        if (placed >= target) break;
+                        for (int sp = 0; sp < 3; sp++)
+                        {
+                            float ang = (float)(rng.NextDouble() * Math.PI * 2f);
+                            float rad = 8f + (float)rng.NextDouble() * 12f;
+                            float x = hp.x + Mathf.Cos(ang) * rad;
+                            float z = hp.z + Mathf.Sin(ang) * rad;
+                            
+                            if (Mathf.Abs(x - c.x) > h.x - 8f || Mathf.Abs(z - c.y) > h.y - 8f) continue;
+                            dc = Mathf.Sqrt((x - c.x) * (x - c.x) + (z - c.y) * (z - c.y));
+                            if (dc < plazaRadius) continue;
+                            if (NearHighway(x, z, 12f)) continue;
+                            if (NearAny(x, z, _occupied, 18f)) continue;
+                            if (NearAny(x, z, _housePos, minDist * 0.85f)) continue;
+                            
+                            float toCenterAng = Mathf.Atan2(c.y - z, c.x - x);
+                            float yaw = toCenterAng * Mathf.Rad2Deg + (float)(rng.NextDouble() - 0.5) * 20f;
+                            float w = 5.5f + (float)rng.NextDouble() * 4.5f;
+                            float d = 5.0f + (float)rng.NextDouble() * 3.5f;
+                            float hh = 3.5f + (float)rng.NextDouble() * 2.2f;
+                            
+                            var wb = walls[rng.Next(0, 4)];
+                            detail.AddBox(new Vector3(x, 0.4f, z), new Vector3(w + 0.7f, 0.8f, d + 0.7f), yaw);
+                            wb.AddBox(new Vector3(x, hh * 0.5f, z), new Vector3(w, hh, d), yaw);
+                            (rng.Next(0, 2) == 0 ? roofA : roofB).AddPrism(new Vector3(x, hh, z), w + 1.1f, d + 1.1f, 1.8f, yaw);
+                            
+                            Vector3 fwd = Quaternion.Euler(0f, yaw, 0f) * Vector3.forward;
+                            detail.AddBox(new Vector3(x, 0f, z) + fwd * (d * 0.5f) + Vector3.up * 1.6f, new Vector3(1.4f, 3.1f, 0.15f), yaw);
+                            
+                            _housePos.Add(new Vector3(x, 0f, z));
+                            placed++;
+                        }
                     }
                 }
             }
 
+            MeshGo(holder, "AlunAlun", plaza, Mat("Mat_OrgPlaza", new Color(0.55f, 0.48f, 0.38f), 0.1f), true);
             MeshGo(holder, "Dinding1", wall1, Mat("Mat_OrgWall1", new Color(0.92f, 0.88f, 0.78f), 0.12f), true);
             MeshGo(holder, "Dinding2", wall2, Mat("Mat_OrgWall2", new Color(0.80f, 0.64f, 0.46f), 0.12f), true);
             MeshGo(holder, "Dinding3", wall3, Mat("Mat_OrgWall3", new Color(0.62f, 0.34f, 0.22f), 0.12f), true);
@@ -925,67 +1241,108 @@ namespace GameTycoon.Core
 
             int placed = 0;
 
-            // Sabuk pinggir region untuk menutup sudut kotak secara organik
+            // Clustered groves menggunakan Poisson-disc sampling untuk natural clustering
+            var groveCenters = new List<Vector2>();
+            int numGroves = 180;
+            for (int g = 0; g < numGroves; g++)
+            {
+                for (int attempt = 0; attempt < 50; attempt++)
+                {
+                    float x = (float)(rng.NextDouble() * 2 - 1) * 560f;
+                    float z = (float)(rng.NextDouble() * 2 - 1) * 560f;
+
+                    if (x < CoastX(z) + 40f) continue;
+                    if (InsideAnyZone(x, z, 15f)) continue;
+                    if (NearHighway(x, z, 25f)) continue;
+                    if (Mathf.Abs(z - RiverNorthZ(x)) < 30f ||
+                        Mathf.Abs(z - RiverSouthZ(x)) < 30f) continue;
+
+                    float gy = HeightAt(x, z);
+                    if (gy < 0.5f) continue;
+
+                    bool tooClose = false;
+                    foreach (var gc in groveCenters)
+                    {
+                        float dx = x - gc.x, dz = z - gc.y;
+                        if (dx * dx + dz * dz < 120f * 120f) { tooClose = true; break; }
+                    }
+                    if (!tooClose)
+                    {
+                        groveCenters.Add(new Vector2(x, z));
+                        break;
+                    }
+                }
+            }
+
+            // Tambah grove di lereng bukit dan bantaran sungai
             for (int r = 0; r < _centers.Length; r++)
             {
                 Vector2 c = _centers[r];
                 Vector2 h = _halves[r];
-                int ringTarget = 70;
-                int ringPlaced = 0;
-                for (int attempt = 0; attempt < 500 && ringPlaced < ringTarget; attempt++)
+                for (int gc = 0; gc < 8; gc++)
                 {
                     float ang = (float)(rng.NextDouble() * Math.PI * 2f);
-                    float d = 4f + (float)rng.NextDouble() * 42f;
-                    float cos = Mathf.Cos(ang), sin = Mathf.Sin(ang);
-                    float rx = h.x + d, rz = h.y + d;
-                    float x = c.x + cos * rx;
-                    float z = c.y + sin * rz;
+                    float rad = h.x * 0.6f + (float)rng.NextDouble() * h.x * 0.5f;
+                    float x = c.x + Mathf.Cos(ang) * rad;
+                    float z = c.y + Mathf.Sin(ang) * rad;
+                    if (Mathf.Abs(x) > 570f || Mathf.Abs(z) > 570f) continue;
+                    if (x < CoastX(z) + 30f) continue;
+                    if (NearHighway(x, z, 20f)) continue;
+                    if (Mathf.Abs(z - RiverNorthZ(x)) < 25f || Mathf.Abs(z - RiverSouthZ(x)) < 25f) continue;
+                    float gy = HeightAt(x, z);
+                    if (gy < 0.3f) continue;
+                    groveCenters.Add(new Vector2(x, z));
+                }
+            }
+
+            // Riverine groves along rivers
+            for (bool north in new[] { true, false })
+            {
+                for (float x = -550f; x <= 550f; x += 80f + (float)rng.NextDouble() * 60f)
+                {
+                    float z = north ? RiverNorthZ(x) : RiverSouthZ(x);
+                    float offset = (float)(rng.NextDouble() - 0.5) * 60f;
+                    z += offset;
+                    if (x < CoastX(z) + 30f) continue;
+                    if (InsideAnyZone(x, z, 10f)) continue;
+                    float gy = HeightAt(x, z);
+                    if (gy < 0.2f) continue;
+                    groveCenters.Add(new Vector2(x, z));
+                }
+            }
+
+            // Place trees in clustered groves
+            foreach (var gc in groveCenters)
+            {
+                int treesInGrove = 8 + rng.Next(12); // 8-19 trees per grove
+                float groveRadius = 15f + (float)rng.NextDouble() * 20f;
+                
+                for (int t = 0; t < treesInGrove && placed < 2200; t++)
+                {
+                    float ang = (float)(rng.NextDouble() * Math.PI * 2f);
+                    float rad = (float)rng.NextDouble() * groveRadius;
+                    float x = gc.x + Mathf.Cos(ang) * rad;
+                    float z = gc.y + Mathf.Sin(ang) * rad;
 
                     if (Mathf.Abs(x) > 585f || Mathf.Abs(z) > 585f) continue;
                     if (x < CoastX(z) + 22f) continue;
-                    if (InsideAnyZone(x, z, -2f)) continue;
-                    if (NearHighway(x, z, 18f)) continue;
-                    if (Mathf.Abs(z - RiverNorthZ(x)) < 20f ||
-                        Mathf.Abs(z - RiverSouthZ(x)) < 20f) continue;
+                    if (InsideAnyZone(x, z, -5f)) continue; // allow some trees near zone edges
+                    if (NearHighway(x, z, 15f)) continue;
+                    if (Mathf.Abs(z - RiverNorthZ(x)) < 18f ||
+                        Mathf.Abs(z - RiverSouthZ(x)) < 18f) continue;
 
                     float gy = HeightAt(x, z);
-                    if (gy < 0.2f) continue;
+                    if (gy < 0.3f) continue;
 
-                    float s = 0.72f + (float)rng.NextDouble() * 0.55f;
-                    AddTree(trunk, dark, olive, pine, x, z, s, rng, false);
-                    ringPlaced++;
+                    float s = 0.7f + (float)rng.NextDouble() * 0.7f;
+                    bool desert = Smooth(130f, 300f, z) > 0.6f;
+                    AddTree(trunk, dark, olive, pine, x, z, s, rng, desert);
                     placed++;
                 }
             }
 
-            // Hutan liar luar zona
-            for (int i = 0; i < 14000 && placed < 1900; i++)
-            {
-                float x = (float)(rng.NextDouble() * 2 - 1) * 580f;
-                float z = (float)(rng.NextDouble() * 2 - 1) * 580f;
-
-                if (x < CoastX(z) + 26f) continue;
-                if (InsideAnyZone(x, z, 10f)) continue;
-                if (NearHighway(x, z, 18f)) continue;
-                if (Mathf.Abs(z - RiverNorthZ(x)) < 22f ||
-                    Mathf.Abs(z - RiverSouthZ(x)) < 22f) continue;
-
-                float cluster = Mathf.PerlinNoise(x * 0.016f + 5f, z * 0.016f + 11f);
-                if (cluster < 0.47f) continue;
-
-                float desert = Smooth(130f, 300f, z);
-                if (desert > 0.65f && cluster < 0.62f) continue;
-
-                float gy = HeightAt(x, z);
-                if (gy < 0.4f) continue;
-
-                float s = 0.75f + (float)rng.NextDouble() * 0.65f;
-                AddTree(trunk, dark, olive, pine, x, z, s, rng, desert > 0.6f);
-                placed++;
-            }
-
             // Semak rendah (termasuk dalam region, hindari pusat kota)
-            for (int i = 0; i < 1600; i++)
+            for (int i = 0; i < 1800; i++)
             {
                 float x = (float)(rng.NextDouble() * 2 - 1) * 580f;
                 float z = (float)(rng.NextDouble() * 2 - 1) * 580f;
@@ -1008,9 +1365,9 @@ namespace GameTycoon.Core
                 float gy = HeightAt(x, z);
                 if (gy < 0.2f) continue;
 
-                float s = 0.55f + (float)rng.NextDouble() * 0.55f;
+                float s = 0.5f + (float)rng.NextDouble() * 0.6f;
                 scrub.AddBall(new Vector3(x, gy + 0.5f * s, z),
-                    new Vector3(1.6f, 1.1f, 1.6f) * s, rng.Next(0, 360), 6, 4);
+                    new Vector3(1.5f, 1.0f, 1.5f) * s, rng.Next(0, 360), 6, 4);
             }
 
             MeshGo(holder, "Batang", trunk, Mat("Mat_OrgTrunk", new Color(0.28f, 0.20f, 0.13f), 0.1f), true);
@@ -1186,6 +1543,123 @@ namespace GameTycoon.Core
                 ? ShadowCastingMode.On
                 : ShadowCastingMode.Off;
             r.receiveShadows = true;
+        }
+
+        // ------------------------------------------------ draw call optimization
+        void CombineMeshesByMaterial(Transform root)
+        {
+            var renderers = root.GetComponentsInChildren<MeshRenderer>();
+            if (renderers == null || renderers.Length == 0) return;
+
+            // Group by shared material
+            var materialGroups = new Dictionary<Material, List<MeshFilter>>();
+            foreach (var mr in renderers)
+            {
+                var mf = mr.GetComponent<MeshFilter>();
+                if (mf == null || mf.sharedMesh == null) continue;
+                var mat = mr.sharedMaterial;
+                if (mat == null) continue;
+                if (!materialGroups.ContainsKey(mat))
+                    materialGroups[mat] = new List<MeshFilter>();
+                materialGroups[mat].Add(mf);
+            }
+
+            int combinedCount = 0;
+            int originalDrawCalls = renderers.Length;
+            foreach (var kvp in materialGroups)
+            {
+                var mat = kvp.Key;
+                var filters = kvp.Value;
+                if (filters.Count <= 1) continue;
+
+                var combine = new CombineInstance[filters.Count];
+                for (int i = 0; i < filters.Count; i++)
+                {
+                    combine[i].mesh = filters[i].sharedMesh;
+                    combine[i].transform = filters[i].transform.localToWorldMatrix;
+                }
+
+                var combinedMesh = new Mesh { name = "Combined_" + mat.name };
+                combinedMesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+                combinedMesh.CombineMeshes(combine, true, true);
+
+                // Create single combined object
+                var go = new GameObject("Combined_" + mat.name);
+                go.transform.SetParent(root, false);
+                go.transform.localPosition = Vector3.zero;
+                go.transform.localRotation = Quaternion.identity;
+                go.transform.localScale = Vector3.one;
+                var mf = go.AddComponent<MeshFilter>();
+                mf.sharedMesh = combinedMesh;
+                var mr = go.AddComponent<MeshRenderer>();
+                mr.sharedMaterial = mat;
+                mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                mr.receiveShadows = true;
+
+                // Disable original renderers
+                foreach (var f in filters)
+                {
+                    if (f != null && f.gameObject != go)
+                        f.GetComponent<MeshRenderer>().enabled = false;
+                }
+                combinedCount++;
+            }
+            Debug.Log("ORGANIC_MESH_COMBINE groups=" + combinedCount +
+                      " originalDrawCalls=" + originalDrawCalls +
+                      " estimatedNewDrawCalls=" + (originalDrawCalls - combinedCount));
+        }
+
+        void RegisterGameplayMarkersForCulling(PropCullingManager culling)
+        {
+            if (culling == null) return;
+
+            // Find all gameplay marker roots that need distance culling
+            var markerTypes = new[]
+            {
+                "TerritoryMarker",
+                "InformantNetwork",
+                "MarkasRival",
+                "RivalBase",
+                "TurfWar",
+                "DiplomacyMarker",
+                "CourierMarker",
+                "AircraftMarker",
+                "SeaVesselMarker"
+            };
+
+            int registered = 0;
+            foreach (var typeName in markerTypes)
+            {
+                var assemblies = System.AppDomain.CurrentDomain.GetAssemblies();
+                foreach (var asm in assemblies)
+                {
+                    var type = asm.GetType(typeName);
+                    if (type == null) continue;
+                    var instances = FindObjectsByType(type, FindObjectsInactive.Include, FindObjectsSortMode.None);
+                    foreach (var inst in instances)
+                    {
+                        var mb = inst as MonoBehaviour;
+                        if (mb != null && mb.transform != null)
+                        {
+                            culling.RegisterRoot(mb.transform);
+                            registered++;
+                        }
+                    }
+                }
+            }
+
+            // Also register any TerritoryManager region markers
+            var tm = TerritoryManager.Instance ?? FindFirstObjectByType<TerritoryManager>();
+            if (tm != null && tm.regions != null)
+            {
+                foreach (var r in tm.regions)
+                {
+                    if (r.markerRoot != null) culling.RegisterRoot(r.markerRoot);
+                    if (r.borderRoot != null) culling.RegisterRoot(r.borderRoot);
+                }
+            }
+
+            Debug.Log("ORGANIC_MARKER_CULLING registered=" + registered);
         }
 
         // ------------------------------------------------ mesh builder internal
@@ -1387,3 +1861,14 @@ namespace GameTycoon.Core
         }
     }
 }
+
+// === INSPECTOR SETUP ===
+// 1. Attach OrganicMexicoOverhaul to a GameObject in the Main scene (auto-bootstraps via RuntimeInitializeOnLoadMethod)
+// 2. Ensure PropCullingManager exists in scene for distance culling of props/markers
+// 3. TerritoryManager must be present for region sync (regions array with center/half)
+// 4. BuildingPlacementSystem must be present for buildable zones sync
+// 5. MobileIsometricCamera should exist for camera-aware culling radius
+// 6. NavMeshSurface(s) in scene for automatic rebuild after terrain generation
+// 7. All materials created at runtime via Mat() helper - no manual material assignment needed
+// 8. Legacy systems auto-disabled by name patterns - ensure no custom scripts use blocked prefixes
+// 9. For Android: PlayerSettings → minSdkVersion 24, targetSdkVersion 34, IL2CPP, Strip Engine Code = High
