@@ -1072,7 +1072,7 @@ namespace GameTycoon.Core
                 // Seed dengan beberapa titik dekat center (dense core)
                 for (int seed = 0; seed < 8; seed++)
                 {
-                    float ang = seed * Mathf.PI * 0.25f + rng.NextDouble() * 0.3f;
+                    float ang = seed * Mathf.PI * 0.25f + (float)rng.NextDouble() * 0.3f;
                     float rad = 12f + (float)rng.NextDouble() * 18f;
                     candidates.Add(new Vector2(c.x + Mathf.Cos(ang) * rad, c.y + Mathf.Sin(ang) * rad));
                 }
@@ -1169,7 +1169,7 @@ namespace GameTycoon.Core
                             float z = hp.z + Mathf.Sin(ang) * rad;
                             
                             if (Mathf.Abs(x - c.x) > h.x - 8f || Mathf.Abs(z - c.y) > h.y - 8f) continue;
-                            dc = Mathf.Sqrt((x - c.x) * (x - c.x) + (z - c.y) * (z - c.y));
+                            float dc = Mathf.Sqrt((x - c.x) * (x - c.x) + (z - c.y) * (z - c.y));
                             if (dc < plazaRadius) continue;
                             if (NearHighway(x, z, 12f)) continue;
                             if (NearAny(x, z, _occupied, 18f)) continue;
@@ -1654,8 +1654,8 @@ namespace GameTycoon.Core
             {
                 foreach (var r in tm.regions)
                 {
-                    if (r.markerRoot != null) culling.RegisterRoot(r.markerRoot);
-                    if (r.borderRoot != null) culling.RegisterRoot(r.borderRoot);
+                    if (r.markerRoot != null) culling.RegisterRoot(r.markerRoot.transform);
+                    if (r.borderRoot != null) culling.RegisterRoot(r.borderRoot.transform);
                 }
             }
 
