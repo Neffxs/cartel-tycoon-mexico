@@ -1296,7 +1296,7 @@ namespace GameTycoon.Core
             }
 
             // Riverine groves along rivers
-            for (bool north in new[] { true, false })
+            foreach (bool north in new[] { true, false })
             {
                 for (float x = -550f; x <= 550f; x += 80f + (float)rng.NextDouble() * 60f)
                 {
