@@ -157,6 +157,7 @@ namespace GameTycoon.Building
         {
             CancelPlacement();
             _placed.Clear();
+            MapSpatialRegistry.ClearGameplayBuildings();
         }
 
         /// <summary>Tahap 14: daftarkan tapak bangunan hasil load save.</summary>
@@ -168,6 +169,14 @@ namespace GameTycoon.Building
                 pos = building.transform.position,
                 fp = building.footprint,
             });
+            string conflict = MapSpatialRegistry.RegisterGameplayBuilding(
+                GameplayBuildingId(building.gameObject),
+                building.transform.position,
+                building.footprint, MapLayoutData.Current.safeMargin);
+            if (conflict != null)
+                Debug.LogWarning("MAP_OCCUPANCY_EXISTING_BUILDING id=" +
+                                 building.GetInstanceID() + " overlaps=" +
+                                 conflict);
         }
 
         /// <summary>Pilih prefab dari buildingOptions lalu mulai placement.</summary>
@@ -222,6 +231,14 @@ namespace GameTycoon.Building
         public void ConfirmPlacement()
         {
             if (_preview == null || !_isValid) return;
+            Vector3 position = _preview.transform.position;
+            if (!MapSpatialRegistry.CanPlaceBuilding(
+                    position, _previewFootprint,
+                    MapLayoutData.Current.safeMargin))
+            {
+                UpdateValidityAndGhost();
+                return;
+            }
 
             // Bayar biaya bangun; batal bila CleanCash tidak cukup.
             var previewBuilding = _preview.GetComponent<BuildingBase>();
@@ -247,7 +264,14 @@ namespace GameTycoon.Building
             }
 
             _preview.name = building != null ? building.buildingName : "Bangunan";
-            _placed.Add(new Placed { pos = _preview.transform.position, fp = _previewFootprint });
+            _placed.Add(new Placed { pos = position, fp = _previewFootprint });
+            string conflict = MapSpatialRegistry.RegisterGameplayBuilding(
+                GameplayBuildingId(_preview), position, _previewFootprint,
+                MapLayoutData.Current.safeMargin);
+            if (conflict != null)
+                Debug.LogError("MAP_OCCUPANCY_CONFIRM_RACE id=" +
+                               _preview.GetInstanceID() + " overlaps=" +
+                               conflict);
             _preview = null;
             EndDrag();
             if (isoCamera != null) isoCamera.SuppressPan = false;
@@ -385,7 +409,7 @@ namespace GameTycoon.Building
                 x = Mathf.Clamp(x, -limitX, limitX);
                 z = Mathf.Clamp(z, -limitZ, limitZ);
             }
-            return new Vector3(x, 0f, z);
+            return new Vector3(x, OrganicMexicoOverhaul.HeightAt(x, z), z);
         }
 
         bool InsideBuildableZone(Vector3 p)
@@ -430,6 +454,10 @@ namespace GameTycoon.Building
                     }
                 }
             }
+            if (_isValid)
+                _isValid = MapSpatialRegistry.CanPlaceBuilding(
+                    p, _previewFootprint,
+                    MapLayoutData.Current.safeMargin);
 
             // Patch14: mencoba menempatkan di region terkunci
             // -> toast menyebut nama regionnya dengan jelas.
@@ -533,6 +561,9 @@ namespace GameTycoon.Building
                 ? EventSystem.current.IsPointerOverGameObject(fingerId)
                 : EventSystem.current.IsPointerOverGameObject();
         }
+
+        static string GameplayBuildingId(GameObject building) =>
+            "gameplay-building-" + building.GetInstanceID();
 
         static Material MakeGhostMaterial(Color color)
         {

@@ -51,30 +51,6 @@ namespace GameTycoon.Building
         /// <summary>Tile jalan milik pemain (yang ikut save).</summary>
         public static int PlayerTileCount => Tiles.Count - Seeded.Count;
 
-        // Pusat 10 region peta 1200 (sama SetupWorldMap1200.Regions).
-        static readonly Vector2[] RegionCenters =
-        {
-            new Vector2(-390f, 393f), new Vector2(0f, 393f),
-            new Vector2(390f, 393f), new Vector2(-450f, 0f),
-            new Vector2(-150f, 0f), new Vector2(150f, 0f),
-            new Vector2(450f, 0f), new Vector2(-390f, -393f),
-            new Vector2(0f, -393f), new Vector2(390f, -393f),
-        };
-        static readonly Vector2[] RegionHalves =
-        {
-            new Vector2(157.5f, 157.5f), new Vector2(157.5f, 157.5f),
-            new Vector2(157.5f, 157.5f), new Vector2(120f, 150f),
-            new Vector2(120f, 150f), new Vector2(120f, 150f),
-            new Vector2(120f, 150f), new Vector2(157.5f, 157.5f),
-            new Vector2(157.5f, 157.5f), new Vector2(157.5f, 157.5f),
-        };
-
-        static float HighwayNsX(float z) => 24f * Mathf.Sin(z * 0.0053f);
-        static float HighwayEwNorthZ(float x) =>
-            174f + 18f * Mathf.Sin(x * 0.0053f);
-        static float HighwayEwSouthZ(float x) =>
-            -174f + 18f * Mathf.Sin(x * 0.0053f + 1f);
-
         /// <summary>
         /// Seed highway + konektor bawaan ke jaringan jalan agar
         /// kurir bisa menyeberang celah antar-zona bangun
@@ -90,62 +66,33 @@ namespace GameTycoon.Building
             if (_seeded) return;
             _seeded = true;
             int before = Seeded.Count;
-            // Highway utara-selatan (aspal).
-            SeedCurve(RoadKind.Asphalt, 1200f, t =>
+            MapLayoutDefinition layout = MapLayoutData.Current;
+            foreach (MapRoutePath path in
+                     MapLayoutData.BuildRoadPaths(layout))
             {
-                float z = -600f + t;
-                return new Vector3(HighwayNsX(z), 0f, z);
-            });
-            // Highway timur-barat utara & selatan (aspal).
-            SeedCurve(RoadKind.Asphalt, 1200f, t =>
-            {
-                float x = -600f + t;
-                return new Vector3(x, 0f, HighwayEwNorthZ(x));
-            });
-            SeedCurve(RoadKind.Asphalt, 1200f, t =>
-            {
-                float x = -600f + t;
-                return new Vector3(x, 0f, HighwayEwSouthZ(x));
-            });
-            // Spur aspal gerbang region -> highway terdekat
-            // (peta kontinu): HANYA potongan di luar zona bangun
-            // yang di-seed. Lahan produksi pemain tetap kosong
-            // tanpa jalan cabang; pemain membangun jalan tanah/
-            // aspal sendiri dari bangunannya ke gerbang/jalan
-            // utama. Kurir tetap bisa melintas antar-region
-            // lewat highway + spur, region terkunci digate
-            // TerritoryManager.IsLockedAt.
-            for (int r = 0; r < RegionCenters.Length; r++)
-            {
-                Vector2 c = RegionCenters[r];
-                Vector3 from = new Vector3(c.x, 0f, c.y);
-                Vector3 to = Mathf.Abs(c.y) < 10f
-                    ? new Vector3(HighwayNsX(c.y), 0f, c.y)
-                    : new Vector3(c.x, 0f, c.y > 0
-                        ? HighwayEwNorthZ(c.x)
-                        : HighwayEwSouthZ(c.x));
-                var pts = new List<Vector3>();
-                for (int i = 0; i <= 40; i++)
+                if (path.kind == MapOccupancyKind.TownStreet) continue;
+                for (int i = 1; i < path.points.Count; i++)
                 {
-                    float f = i / 40f;
-                    Vector3 p = Vector3.Lerp(from, to, f);
-                    p.x += Mathf.Sin(f * 8f * 1.1f + c.x) * 3f *
-                           Mathf.Sin(f * Mathf.PI);
-                    pts.Add(p);
-                }
-                for (int i = 1; i < pts.Count; i++)
-                {
-                    Vector3 mid = (pts[i - 1] + pts[i]) * 0.5f;
-                    bool inside = false;
-                    for (int z = 0; z < RegionCenters.Length; z++)
-                        if (Mathf.Abs(mid.x - RegionCenters[z].x) <=
-                                RegionHalves[z].x + 5f &&
-                            Mathf.Abs(mid.z - RegionCenters[z].y) <=
-                                RegionHalves[z].y + 5f)
-                            inside = true;
-                    if (!inside)
-                        SeedSegment(pts[i - 1], pts[i],
-                                    RoadKind.Asphalt);
+                    Vector2 a = path.points[i - 1];
+                    Vector2 b = path.points[i];
+                    int steps = Mathf.Max(1, Mathf.CeilToInt(
+                        Vector2.Distance(a, b) / 2f));
+                    for (int step = 1; step <= steps; step++)
+                    {
+                        Vector2 from = Vector2.Lerp(a, b,
+                            (step - 1) / (float)steps);
+                        Vector2 to = Vector2.Lerp(a, b,
+                            step / (float)steps);
+                        Vector2 midpoint = (from + to) * 0.5f;
+                        if (path.kind == MapOccupancyKind.Connector &&
+                            InsideBuildableZone(midpoint,
+                                layout, 5f))
+                            continue;
+                        SeedSegment(
+                            new Vector3(from.x, 0f, from.y),
+                            new Vector3(to.x, 0f, to.y),
+                            RoadKind.Asphalt);
+                    }
                 }
             }
             NavMesh.SetAreaCost(DirtArea, 0.45f);
@@ -156,18 +103,19 @@ namespace GameTycoon.Building
                       " totalTile=" + Tiles.Count);
         }
 
-        /// <summary>Sampel kurva parametrik tiap 2 unit busur.</summary>
-        static void SeedCurve(RoadKind kind, float length,
-                              System.Func<float, Vector3> pointAt)
+        static bool InsideBuildableZone(Vector2 point,
+                                        MapLayoutDefinition layout,
+                                        float margin)
         {
-            Vector3 prev = pointAt(0f);
-            SeedCell(CellOf(prev), kind);
-            for (float t = 2f; t <= length; t += 2f)
+            foreach (MapRegionDefinition region in layout.regions)
             {
-                Vector3 p = pointAt(t);
-                SeedSegment(prev, p, kind);
-                prev = p;
+                if (Mathf.Abs(point.x - region.centerX) <=
+                        region.halfX + margin &&
+                    Mathf.Abs(point.y - region.centerZ) <=
+                        region.halfZ + margin)
+                    return true;
             }
+            return false;
         }
 
         /// <summary>

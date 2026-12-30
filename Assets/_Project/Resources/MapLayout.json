@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "worldHalf": 600,
+  "safeMargin": 3,
+  "bridgeLength": 54,
+  "plazaHalf": 12,
+  "buildingHalfWidth": 5,
+  "buildingHalfDepth": 5,
+  "cityStreetHalfSpan": 96,
+  "cityStreetWidth": 5.2,
+  "houseOffsets": [26, 54, 82],
+  "regions": [
+    { "id": "frontera", "name": "Frontera Oeste", "label": "FRONTERA", "centerX": -390, "centerZ": 393, "halfX": 157.5, "halfZ": 157.5, "cityX": -390, "cityZ": 415 },
+    { "id": "paso", "name": "Paso Fronterizo", "label": "PASO", "centerX": 0, "centerZ": 393, "halfX": 157.5, "halfZ": 157.5, "cityX": 60, "cityZ": 415, "cityXSide": 1 },
+    { "id": "mesa", "name": "Mesa Alta", "label": "MESA", "centerX": 390, "centerZ": 393, "halfX": 157.5, "halfZ": 157.5, "cityX": 390, "cityZ": 415 },
+    { "id": "costa", "name": "Costa Esmeralda", "label": "COSTA", "centerX": -450, "centerZ": 0, "halfX": 120, "halfZ": 150, "cityX": -450, "cityZ": 0 },
+    { "id": "valle", "name": "Valle Inicial", "label": "VALLE", "centerX": -150, "centerZ": 0, "halfX": 120, "halfZ": 150, "cityX": -150, "cityZ": 0 },
+    { "id": "llanos", "name": "Llanos del Centro", "label": "LLANOS", "centerX": 150, "centerZ": 0, "halfX": 120, "halfZ": 150, "cityX": 150, "cityZ": 0 },
+    { "id": "sierra", "name": "Sierra Seca", "label": "SIERRA", "centerX": 450, "centerZ": 0, "halfX": 120, "halfZ": 150, "cityX": 450, "cityZ": 0 },
+    { "id": "bahia", "name": "Bahia del Sur", "label": "BAHIA", "centerX": -390, "centerZ": -393, "halfX": 157.5, "halfZ": 157.5, "cityX": -390, "cityZ": -415 },
+    { "id": "rio", "name": "Rio del Sur", "label": "RIO", "centerX": 0, "centerZ": -393, "halfX": 157.5, "halfZ": 157.5, "cityX": 60, "cityZ": -415, "cityXSide": 1 },
+    { "id": "canon", "name": "Canon Rojo", "label": "CANON", "centerX": 390, "centerZ": -393, "halfX": 157.5, "halfZ": 157.5, "cityX": 390, "cityZ": -415 }
+  ],
+  "highways": [
+    { "id": "north-south", "axis": "vertical", "offset": 0, "amplitude": 24, "frequency": 0.0053, "phase": 0, "width": 9.4 },
+    { "id": "east-west-north", "axis": "horizontal", "offset": 174, "amplitude": 18, "frequency": 0.0053, "phase": 0, "width": 9.4 },
+    { "id": "east-west-south", "axis": "horizontal", "offset": -174, "amplitude": 18, "frequency": 0.0053, "phase": 1, "width": 9.4 }
+  ],
+  "rivers": [
+    { "id": "rio-norte", "axis": "horizontal", "offset": 270, "amplitude": 14, "frequency": 0.0037, "phase": 1.2, "width": 26 },
+    { "id": "rio-sur", "axis": "horizontal", "offset": -270, "amplitude": 14, "frequency": 0.0035, "phase": -0.6, "width": 26 }
+  ]
+}

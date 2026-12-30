@@ -95,6 +95,7 @@ namespace GameTycoon.Core
         void Awake()
         {
             Instance = this;
+            MapSpatialRegistry.Reset();
             _startUnscaled = Time.unscaledTime;
             RenderSettings.fog = false;
             SweepLegacySystems();
@@ -145,6 +146,7 @@ namespace GameTycoon.Core
             yield return null; // beri TerritoryManager/gameplay selesai init
 
             SyncBuildableZones();
+            MapSpatialRegistry.Initialize();
 
             _root = new GameObject("OrganicMapRoot").transform;
             _root.SetParent(transform, false);
@@ -159,7 +161,7 @@ namespace GameTycoon.Core
             yield return null;
 
             CollectOccupied();
-            BuildTowns();
+            BuildTownGrid();
             BuildForest();
             BuildBordersUnderTerritory();
             SweepLegacySystems();
@@ -228,6 +230,10 @@ namespace GameTycoon.Core
 
             if (tm != null && tm.regions != null && tm.regions.Length > 0)
             {
+                MapRegionDefinition[] layout = MapLayoutData.Current.regions;
+                if (tm.regions.Length != layout.Length)
+                    throw new InvalidOperationException(
+                        "TerritoryManager region count does not match MapLayout.json.");
                 int n = tm.regions.Length;
                 _centers = new Vector2[n];
                 _halves = new Vector2[n];
@@ -235,25 +241,27 @@ namespace GameTycoon.Core
                 {
                     _centers[i] = tm.regions[i].center;
                     _halves[i] = tm.regions[i].half;
+                    if (Mathf.Abs(_centers[i].x - layout[i].centerX) > 0.01f ||
+                        Mathf.Abs(_centers[i].y - layout[i].centerZ) > 0.01f ||
+                        Mathf.Abs(_halves[i].x - layout[i].halfX) > 0.01f ||
+                        Mathf.Abs(_halves[i].y - layout[i].halfZ) > 0.01f)
+                        throw new InvalidOperationException(
+                            "TerritoryManager region coordinates do not match MapLayout.json at index " +
+                            i + ".");
                 }
             }
             else
             {
-                _centers = new[]
+                MapRegionDefinition[] regions = MapLayoutData.Current.regions;
+                _centers = new Vector2[regions.Length];
+                _halves = new Vector2[regions.Length];
+                for (int i = 0; i < regions.Length; i++)
                 {
-                    new Vector2(-390f,393f), new Vector2(0f,393f), new Vector2(390f,393f),
-                    new Vector2(-450f,0f), new Vector2(-150f,0f), new Vector2(150f,0f),
-                    new Vector2(450f,0f), new Vector2(-390f,-393f), new Vector2(0f,-393f),
-                    new Vector2(390f,-393f)
-                };
-                _halves = new[]
-                {
-                    new Vector2(157.5f,157.5f), new Vector2(157.5f,157.5f),
-                    new Vector2(157.5f,157.5f), new Vector2(120f,150f),
-                    new Vector2(120f,150f), new Vector2(120f,150f),
-                    new Vector2(120f,150f), new Vector2(157.5f,157.5f),
-                    new Vector2(157.5f,157.5f), new Vector2(157.5f,157.5f)
-                };
+                    _centers[i] = new Vector2(regions[i].centerX,
+                                              regions[i].centerZ);
+                    _halves[i] = new Vector2(regions[i].halfX,
+                                             regions[i].halfZ);
+                }
             }
             _regionsReady = true;
         }
@@ -463,14 +471,14 @@ namespace GameTycoon.Core
             -552f + 26f * Mathf.Sin(z * 0.0075f) + 16f * Mathf.Sin(z * 0.019f + 1.7f);
 
         public static float RiverNorthZ(float x) =>
-            210f + 36f * Mathf.Sin(x * 0.0052f) + 12f * Mathf.Sin(x * 0.014f + 1.2f);
+            MapLayoutData.RiverNorthZ(x);
 
         public static float RiverSouthZ(float x) =>
-            -210f + 34f * Mathf.Sin(x * 0.0048f + 2.1f) + 12f * Mathf.Sin(x * 0.013f - 0.6f);
+            MapLayoutData.RiverSouthZ(x);
 
-        static float HwyNsX(float z) => 24f * Mathf.Sin(z * 0.0053f);
-        static float HwyEwNorthZ(float x) => 174f + 18f * Mathf.Sin(x * 0.0053f);
-        static float HwyEwSouthZ(float x) => -174f + 18f * Mathf.Sin(x * 0.0053f + 1f);
+        static float HwyNsX(float z) => MapLayoutData.HighwayX(z);
+        static float HwyEwNorthZ(float x) => MapLayoutData.HighwayNorthZ(x);
+        static float HwyEwSouthZ(float x) => MapLayoutData.HighwaySouthZ(x);
 
         static float Smooth(float a, float b, float v)
         {
@@ -874,17 +882,6 @@ namespace GameTycoon.Core
             var holder = new GameObject("OrganicHighways").transform;
             holder.SetParent(_root, false);
 
-            var ns = new List<Vector3>();
-            for (float z = -590f; z <= 590f; z += 14f) ns.Add(new Vector3(HwyNsX(z), 0f, z));
-
-            var ewn = new List<Vector3>();
-            var ews = new List<Vector3>();
-            for (float x = -590f; x <= 590f; x += 14f)
-            {
-                ewn.Add(new Vector3(x, 0f, HwyEwNorthZ(x)));
-                ews.Add(new Vector3(x, 0f, HwyEwSouthZ(x)));
-            }
-
             var mbAsphalt = new MeshBuilder();
             var mbGravel = new MeshBuilder();
             var mbEdge = new MeshBuilder();
@@ -892,35 +889,42 @@ namespace GameTycoon.Core
             var mbConc = new MeshBuilder();
             var mbSteel = new MeshBuilder();
 
-            foreach (var route in new[] { ns, ewn, ews })
+            foreach (MapRoutePath path in
+                     MapLayoutData.BuildRoadPaths(MapLayoutData.Current))
             {
-                mbAsphalt.AddRibbonGround(route, 9.4f, 0.28f);
-                mbGravel.AddRibbonGround(Offset(route, 6.3f), 3.0f, 0.16f);
-                mbGravel.AddRibbonGround(Offset(route, -6.3f), 3.0f, 0.16f);
-                mbEdge.AddRibbonGround(Offset(route, 4.4f), 0.32f, 0.34f);
-                mbEdge.AddRibbonGround(Offset(route, -4.4f), 0.32f, 0.34f);
+                var route = new List<Vector3>(path.points.Count);
+                foreach (Vector2 point in path.points)
+                    route.Add(new Vector3(point.x, 0f, point.y));
+                mbAsphalt.AddRibbonGround(route, path.width, 0.28f);
 
-                for (int i = 2; i < route.Count - 2; i += 2)
+                if (path.kind == MapOccupancyKind.Highway)
                 {
-                    Vector3 a = route[i - 1], b = route[i];
-                    if (Mathf.Abs(a.z - RiverNorthZ(a.x)) < 20f ||
-                        Mathf.Abs(a.z - RiverSouthZ(a.x)) < 20f) continue;
-                    mbDash.AddGroundQuad(a, b, 0.35f, 0.36f);
+                    mbGravel.AddRibbonGround(Offset(route, path.width * 0.92f),
+                                             3.0f, 0.16f);
+                    mbGravel.AddRibbonGround(Offset(route, -path.width * 0.92f),
+                                             3.0f, 0.16f);
+                    mbEdge.AddRibbonGround(Offset(route, path.width * 0.47f),
+                                           0.32f, 0.34f);
+                    mbEdge.AddRibbonGround(Offset(route, -path.width * 0.47f),
+                                           0.32f, 0.34f);
+
+                    for (int i = 2; i < route.Count - 2; i += 2)
+                    {
+                        Vector3 a = route[i - 1], b = route[i];
+                        if (Mathf.Abs(a.z - RiverNorthZ(a.x)) < 30f ||
+                            Mathf.Abs(a.z - RiverSouthZ(a.x)) < 30f)
+                            continue;
+                        mbDash.AddGroundQuad(a, b, 0.35f, 0.36f);
+                    }
                 }
             }
 
-            // Jembatan highway NS di 2 sungai.
-            foreach (bool north in new[] { true, false })
+            foreach (MapBridgeDefinition bridge in
+                     MapLayoutData.BuildBridges(MapLayoutData.Current))
             {
-                float x = 0f, z = 0f;
-                for (int it = 0; it < 4; it++)
-                {
-                    z = north ? RiverNorthZ(x) : RiverSouthZ(x);
-                    x = HwyNsX(z);
-                }
-                Vector3 bridgePos = new Vector3(x, 0f, z);
                 AddBridge(mbConc, mbSteel, mbAsphalt, mbDash, mbGravel, mbEdge,
-                    bridgePos, 10.5f, north);
+                    new Vector3(bridge.center.x, 0f, bridge.center.y),
+                    bridge.width);
             }
 
             MeshGo(holder, "Aspal", mbAsphalt, Mat("Mat_OrgAsphalt", new Color(0.18f, 0.18f, 0.20f), 0.16f), true);
@@ -933,7 +937,7 @@ namespace GameTycoon.Core
 
         void AddBridge(MeshBuilder conc, MeshBuilder steel, MeshBuilder asphalt,
                        MeshBuilder dash, MeshBuilder gravel, MeshBuilder edge,
-                       Vector3 pos, float width, bool north)
+                       Vector3 pos, float width)
         {
             const float length = 54f;
             const float approachLen = 8f; // approach ramp overlap 2-3m + extra for smooth transition
@@ -1027,183 +1031,129 @@ namespace GameTycoon.Core
         void CollectOccupied()
         {
             _occupied.Clear();
-            foreach (var b in FindObjectsByType<BuildingBase>(FindObjectsInactive.Include, FindObjectsSortMode.None))
-                if (b != null) _occupied.Add(b.transform.position);
+            float margin = MapLayoutData.Current.safeMargin;
+            foreach (var b in FindObjectsByType<BuildingBase>(
+                         FindObjectsInactive.Include,
+                         FindObjectsSortMode.None))
+            {
+                if (b == null) continue;
+                Vector3 position = b.transform.position;
+                _occupied.Add(position);
+                string conflict = MapSpatialRegistry.RegisterGameplayBuilding(
+                    "gameplay-building-" + b.GetInstanceID(), position,
+                    b.footprint, margin);
+                if (conflict != null)
+                    Debug.LogWarning("MAP_OCCUPANCY_EXISTING_BUILDING id=" +
+                                     b.GetInstanceID() + " overlaps=" +
+                                     conflict);
+            }
         }
 
-        void BuildTowns()
+        void BuildTownGrid()
         {
+            MapLayoutDefinition layout = MapLayoutData.Current;
+            if (_centers.Length != layout.regions.Length)
+                throw new InvalidOperationException(
+                    "TerritoryManager region count does not match MapLayout.json.");
+
             var holder = new GameObject("OrganicTowns").transform;
             holder.SetParent(_root, false);
-
-            var wall1 = new MeshBuilder();
-            var wall2 = new MeshBuilder();
-            var wall3 = new MeshBuilder();
-            var wall4 = new MeshBuilder();
+            var walls = new[]
+            {
+                new MeshBuilder(), new MeshBuilder(),
+                new MeshBuilder(), new MeshBuilder()
+            };
             var roofA = new MeshBuilder();
             var roofB = new MeshBuilder();
             var detail = new MeshBuilder();
-            var plaza = new MeshBuilder(); // alun-alun/plaza center
-            var walls = new[] { wall1, wall2, wall3, wall4 };
-
+            var plaza = new MeshBuilder();
             var rng = new System.Random(7411);
+            _housePos.Clear();
+            _townTrees.Clear();
 
-            for (int r = 0; r < _centers.Length; r++)
+            for (int r = 0; r < layout.regions.Length; r++)
             {
-                Vector2 c = _centers[r];
-                Vector2 h = _halves[r];
-                int target = Mathf.Clamp(Mathf.RoundToInt((h.x + h.y) * 0.18f), 30, 55); // more houses
-                int placed = 0, attempts = 0;
-
-                // Alun-alun/plaza di tengah kota
-                float plazaSize = Mathf.Min(h.x, h.y) * 0.35f;
-                plaza.AddBox(new Vector3(c.x, 0.15f, c.y),
+                MapRegionDefinition region = layout.regions[r];
+                float cx = region.cityX, cz = region.cityZ;
+                float ground = HeightAt(cx, cz);
+                float plazaSize = layout.plazaHalf * 2f;
+                plaza.AddBox(new Vector3(cx, ground + 0.15f, cz),
                     new Vector3(plazaSize, 0.3f, plazaSize), 0f);
-                // Tile pattern untuk plaza
-                for (float px = -plazaSize * 0.45f; px <= plazaSize * 0.45f; px += plazaSize * 0.2f)
-                    for (float pz = -plazaSize * 0.45f; pz <= plazaSize * 0.45f; pz += plazaSize * 0.2f)
-                        plaza.AddBox(new Vector3(c.x + px, 0.18f, c.y + pz),
-                            new Vector3(plazaSize * 0.09f, 0.05f, plazaSize * 0.09f), 0f);
 
-                // Organic cluster menggunakan Poisson-disc-like sampling dengan density falloff
-                var candidates = new List<Vector2>();
-                var active = new List<Vector2>();
-                
-                // Seed dengan beberapa titik dekat center (dense core)
-                for (int seed = 0; seed < 8; seed++)
+                float[] xSides = region.cityXSide == 0
+                    ? new[] { -1f, 1f }
+                    : new[] { (float)region.cityXSide };
+                foreach (float sx in xSides)
+                foreach (float sz in new[] { -1f, 1f })
+                foreach (float ox in layout.houseOffsets)
+                foreach (float oz in layout.houseOffsets)
                 {
-                    float ang = seed * Mathf.PI * 0.25f + (float)rng.NextDouble() * 0.3f;
-                    float rad = 12f + (float)rng.NextDouble() * 18f;
-                    candidates.Add(new Vector2(c.x + Mathf.Cos(ang) * rad, c.y + Mathf.Sin(ang) * rad));
-                }
-                // Tambah kandidat random di area buildable
-                for (int i = 0; i < 200; i++)
-                {
-                    float ang = (float)(rng.NextDouble() * Math.PI * 2f);
-                    float rad = 0.3f + (float)rng.NextDouble() * 0.65f;
-                    float x = c.x + Mathf.Cos(ang) * rad * (h.x - 10f);
-                    float z = c.y + Mathf.Sin(ang) * rad * (h.y - 10f);
-                    candidates.Add(new Vector2(x, z));
-                }
+                    float x = cx + sx * ox;
+                    float z = cz + sz * oz;
+                    Vector3 position = new Vector3(x, HeightAt(x, z), z);
+                    string id = "town-building-" + region.id + "-" +
+                                sx + "-" + sz + "-" + ox + "-" + oz;
+                    if (!MapSpatialRegistry.TryRegisterCityBuilding(
+                            id, position,
+                            new Vector2(layout.buildingHalfWidth * 2f,
+                                        layout.buildingHalfDepth * 2f),
+                            layout.safeMargin))
+                    {
+                        Debug.LogError(
+                            "MAP_OCCUPANCY_CITY_BUILDING_SKIPPED id=" + id);
+                        continue;
+                    }
 
-                // Shuffle candidates
-                for (int i = candidates.Count - 1; i > 0; i--)
-                {
-                    int j = rng.Next(i + 1);
-                    (candidates[i], candidates[j]) = (candidates[j], candidates[i]);
-                }
-
-                float minDist = 10f; // minimum jarak antar rumah
-                float plazaRadius = plazaSize * 0.6f;
-
-                foreach (var cand in candidates)
-                {
-                    if (placed >= target) break;
-                    attempts++;
-                    if (attempts > 2000) break;
-
-                    float x = cand.x, z = cand.y;
-
-                    // Bounds check
-                    if (Mathf.Abs(x - c.x) > h.x - 8f || Mathf.Abs(z - c.y) > h.y - 8f) continue;
-
-                    // Plaza radius - keep clear for plaza
-                    float dc = Mathf.Sqrt((x - c.x) * (x - c.x) + (z - c.y) * (z - c.y));
-                    if (dc < plazaRadius) continue;
-
-                    // Density falloff: higher density near center, sparser at edges
-                    float density = Mathf.Lerp(1f, 0.25f, Mathf.Clamp01(dc / (Mathf.Max(h.x, h.y) * 0.7f)));
-                    if (rng.NextDouble() > density) continue; // reject based on distance from center
-
-                    if (NearHighway(x, z, 14f)) continue;
-                    if (NearAny(x, z, _occupied, 20f)) continue;
-                    if (NearAny(x, z, _housePos, minDist)) continue;
-
-                    // Orient rumah mengikuti kontur (menghadap ke center/plaza)
-                    float toCenterAng = Mathf.Atan2(c.y - z, c.x - x);
-                    float yaw = toCenterAng * Mathf.Rad2Deg + (float)(rng.NextDouble() - 0.5) * 25f;
-
-                    float w = 5.5f + (float)rng.NextDouble() * 4.5f;
-                    float d = 5.0f + (float)rng.NextDouble() * 3.5f;
-                    float hh = 3.5f + (float)rng.NextDouble() * 2.5f;
-                    if (dc < plazaRadius * 2f && rng.NextDouble() < 0.15f) hh += 3f; // taller near plaza
-
-                    var wb = walls[rng.Next(0, 4)];
-                    // Plinth/zoclo batu gelap 0,8 m agar dasar rumah terbaca di pasir
-                    detail.AddBox(new Vector3(x, 0.4f, z),
-                        new Vector3(w + 0.7f, 0.8f, d + 0.7f), yaw);
-                    wb.AddBox(new Vector3(x, hh * 0.5f, z), new Vector3(w, hh, d), yaw);
-                    (rng.Next(0, 2) == 0 ? roofA : roofB).AddPrism(new Vector3(x, hh, z), w + 1.1f, d + 1.1f, 1.8f, yaw);
-
-                    Vector3 fwd = Quaternion.Euler(0f, yaw, 0f) * Vector3.forward;
-                    Vector3 right = Quaternion.Euler(0f, yaw, 0f) * Vector3.right;
-
-                    detail.AddBox(new Vector3(x, 0f, z) + fwd * (d * 0.5f) + Vector3.up * 1.6f,
+                    const float yaw = 0f;
+                    const float width = 9f;
+                    const float depth = 9f;
+                    float height = 3.5f +
+                                   (float)rng.NextDouble() * 2.5f;
+                    MeshBuilder wall = walls[rng.Next(walls.Length)];
+                    detail.AddBox(new Vector3(x, position.y + 0.4f, z),
+                        new Vector3(width + 0.7f, 0.8f,
+                                    depth + 0.7f), yaw);
+                    wall.AddBox(new Vector3(x,
+                                            position.y + height * 0.5f, z),
+                        new Vector3(width, height, depth), yaw);
+                    (rng.Next(0, 2) == 0 ? roofA : roofB).AddPrism(
+                        new Vector3(x, position.y + height, z),
+                        width + 0.8f, depth + 0.8f, 1.8f, yaw);
+                    detail.AddBox(new Vector3(x, position.y + 1.6f,
+                                              z + depth * 0.5f),
                         new Vector3(1.4f, 3.1f, 0.15f), yaw);
-                    detail.AddBox(new Vector3(x, 0f, z) + right * (w * 0.28f) + Vector3.up * (hh * 0.58f),
+                    detail.AddBox(new Vector3(x + width * 0.28f,
+                                              position.y + height * 0.58f,
+                                              z),
                         new Vector3(1.3f, 1.5f, 0.15f), yaw);
-
-                    _housePos.Add(new Vector3(x, 0f, z));
-                    placed++;
-
-                    if (rng.NextDouble() < 0.4)
-                    {
-                        float ta = (float)(rng.NextDouble() * Math.PI * 2f);
-                        float tr = 5f + (float)rng.NextDouble() * 7f;
-                        _townTrees.Add(new Vector3(x + Mathf.Cos(ta) * tr, 0f, z + Mathf.Sin(ta) * tr));
-                    }
-                }
-
-                // Secondary pass: fill gaps near placed houses (organic growth)
-                for (int pass = 0; pass < 2 && placed < target; pass++)
-                {
-                    var existing = new List<Vector3>(_housePos);
-                    foreach (var hp in existing)
-                    {
-                        if (placed >= target) break;
-                        for (int sp = 0; sp < 3; sp++)
-                        {
-                            float ang = (float)(rng.NextDouble() * Math.PI * 2f);
-                            float rad = 8f + (float)rng.NextDouble() * 12f;
-                            float x = hp.x + Mathf.Cos(ang) * rad;
-                            float z = hp.z + Mathf.Sin(ang) * rad;
-                            
-                            if (Mathf.Abs(x - c.x) > h.x - 8f || Mathf.Abs(z - c.y) > h.y - 8f) continue;
-                            float dc = Mathf.Sqrt((x - c.x) * (x - c.x) + (z - c.y) * (z - c.y));
-                            if (dc < plazaRadius) continue;
-                            if (NearHighway(x, z, 12f)) continue;
-                            if (NearAny(x, z, _occupied, 18f)) continue;
-                            if (NearAny(x, z, _housePos, minDist * 0.85f)) continue;
-                            
-                            float toCenterAng = Mathf.Atan2(c.y - z, c.x - x);
-                            float yaw = toCenterAng * Mathf.Rad2Deg + (float)(rng.NextDouble() - 0.5) * 20f;
-                            float w = 5.5f + (float)rng.NextDouble() * 4.5f;
-                            float d = 5.0f + (float)rng.NextDouble() * 3.5f;
-                            float hh = 3.5f + (float)rng.NextDouble() * 2.2f;
-                            
-                            var wb = walls[rng.Next(0, 4)];
-                            detail.AddBox(new Vector3(x, 0.4f, z), new Vector3(w + 0.7f, 0.8f, d + 0.7f), yaw);
-                            wb.AddBox(new Vector3(x, hh * 0.5f, z), new Vector3(w, hh, d), yaw);
-                            (rng.Next(0, 2) == 0 ? roofA : roofB).AddPrism(new Vector3(x, hh, z), w + 1.1f, d + 1.1f, 1.8f, yaw);
-                            
-                            Vector3 fwd = Quaternion.Euler(0f, yaw, 0f) * Vector3.forward;
-                            detail.AddBox(new Vector3(x, 0f, z) + fwd * (d * 0.5f) + Vector3.up * 1.6f, new Vector3(1.4f, 3.1f, 0.15f), yaw);
-                            
-                            _housePos.Add(new Vector3(x, 0f, z));
-                            placed++;
-                        }
-                    }
+                    _housePos.Add(position);
                 }
             }
 
-            MeshGo(holder, "AlunAlun", plaza, Mat("Mat_OrgPlaza", new Color(0.55f, 0.48f, 0.38f), 0.1f), true);
-            MeshGo(holder, "Dinding1", wall1, Mat("Mat_OrgWall1", new Color(0.92f, 0.88f, 0.78f), 0.12f), true);
-            MeshGo(holder, "Dinding2", wall2, Mat("Mat_OrgWall2", new Color(0.80f, 0.64f, 0.46f), 0.12f), true);
-            MeshGo(holder, "Dinding3", wall3, Mat("Mat_OrgWall3", new Color(0.62f, 0.34f, 0.22f), 0.12f), true);
-            MeshGo(holder, "Dinding4", wall4, Mat("Mat_OrgWall4", new Color(0.42f, 0.52f, 0.58f), 0.12f), true);
-            MeshGo(holder, "AtapA", roofA, Mat("Mat_OrgRoofA", new Color(0.54f, 0.30f, 0.20f), 0.12f), true);
-            MeshGo(holder, "AtapB", roofB, Mat("Mat_OrgRoofB", new Color(0.62f, 0.38f, 0.25f), 0.12f), true);
-            MeshGo(holder, "Detail", detail, Mat("Mat_OrgDetail", new Color(0.20f, 0.18f, 0.16f), 0.16f), true);
+            MeshGo(holder, "AlunAlun", plaza,
+                Mat("Mat_OrgPlaza", new Color(0.55f, 0.48f, 0.38f),
+                    0.1f), true);
+            MeshGo(holder, "Dinding1", walls[0],
+                Mat("Mat_OrgWall1", new Color(0.92f, 0.88f, 0.78f),
+                    0.12f), true);
+            MeshGo(holder, "Dinding2", walls[1],
+                Mat("Mat_OrgWall2", new Color(0.80f, 0.64f, 0.46f),
+                    0.12f), true);
+            MeshGo(holder, "Dinding3", walls[2],
+                Mat("Mat_OrgWall3", new Color(0.62f, 0.34f, 0.22f),
+                    0.12f), true);
+            MeshGo(holder, "Dinding4", walls[3],
+                Mat("Mat_OrgWall4", new Color(0.42f, 0.52f, 0.58f),
+                    0.12f), true);
+            MeshGo(holder, "AtapA", roofA,
+                Mat("Mat_OrgRoofA", new Color(0.54f, 0.30f, 0.20f),
+                    0.12f), true);
+            MeshGo(holder, "AtapB", roofB,
+                Mat("Mat_OrgRoofB", new Color(0.62f, 0.38f, 0.25f),
+                    0.12f), true);
+            MeshGo(holder, "Detail", detail,
+                Mat("Mat_OrgDetail", new Color(0.20f, 0.18f, 0.16f),
+                    0.16f), true);
         }
 
         static bool NearAny(float x, float z, List<Vector3> list, float dist)
