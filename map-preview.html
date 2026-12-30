@@ -1,0 +1,533 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <title>Cartel Tycoon Mexico — Map Preview</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      background: #131714;
+      color: #f1eee2;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; display: grid; grid-template-rows: auto 1fr; }
+    header {
+      display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+      padding: 14px 18px; background: #1b211d; border-bottom: 1px solid #364038;
+    }
+    h1 { margin: 0; font-size: 1rem; letter-spacing: .11em; }
+    #status { color: #b8c5b5; font-size: .82rem; }
+    .layout { display: grid; grid-template-columns: minmax(0, 1fr) 220px; min-height: 0; }
+    canvas { width: 100%; height: 100%; min-height: 400px; display: block; touch-action: none; background: #34463a; }
+    aside { padding: 16px; background: #1b211d; border-left: 1px solid #364038; }
+    aside h2 { font-size: .75rem; text-transform: uppercase; letter-spacing: .12em; color: #d3bd7b; }
+    .item { display: flex; align-items: center; gap: 9px; margin: 12px 0; font-size: .82rem; }
+    .swatch { width: 20px; height: 8px; border-radius: 2px; flex: none; }
+    .swatch.highway { background: #f2c66d; }
+    .swatch.local { background: #c99553; }
+    .swatch.river { background: #55c9d6; }
+    .swatch.bridge { background: #e5e3d5; }
+    .swatch.building { background: #c77f58; }
+    .swatch.plaza { background: #aab18b; }
+    .hint { color: #9aa89b; font-size: .75rem; line-height: 1.5; margin-top: 22px; }
+    button {
+      border: 1px solid #566457; border-radius: 6px; padding: 7px 10px;
+      color: #f1eee2; background: #29332c; cursor: pointer;
+    }
+    @media (max-width: 700px) {
+      .layout { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
+      canvas { min-height: 55vh; }
+      aside { border-left: 0; border-top: 1px solid #364038; padding: 10px 14px; }
+      aside h2 { margin: 4px 0 8px; }
+      .legend { display: flex; flex-wrap: wrap; gap: 0 14px; }
+      .item { margin: 5px 0; }
+      .hint { margin-top: 8px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>CARTEL TYCOON MEXICO · MAP PREVIEW</h1>
+    <span id="status" role="status">Memuat MapLayout.json…</span>
+    <button id="reset-view" type="button">Reset zoom</button>
+  </header>
+  <main class="layout">
+    <canvas id="map" aria-label="Pratinjau tata letak peta interaktif"></canvas>
+    <aside>
+      <h2>Legenda</h2>
+      <div class="legend">
+        <div class="item"><span class="swatch highway"></span>Jalan raya utama</div>
+        <div class="item"><span class="swatch local"></span>Jalan penghubung / blok kota</div>
+        <div class="item"><span class="swatch river"></span>Sungai</div>
+        <div class="item"><span class="swatch bridge"></span>Jembatan</div>
+        <div class="item"><span class="swatch building"></span>Bangunan kota</div>
+        <div class="item"><span class="swatch plaza"></span>Alun-alun</div>
+      </div>
+      <p id="collision-summary" class="hint">Detektor benturan menunggu data peta.</p>
+      <p class="hint">Geser untuk pan · cubit dua jari atau scroll untuk zoom. Peta memakai koordinat yang sama dengan generator Unity.</p>
+      <p class="hint">Jika dibuka langsung dari file, jalankan repo lewat server HTTP agar browser dapat membaca JSON bersama.</p>
+    </aside>
+  </main>
+  <script>
+    "use strict";
+    const canvas = document.getElementById("map");
+    const ctx = canvas.getContext("2d");
+    const status = document.getElementById("status");
+    const summary = document.getElementById("collision-summary");
+    const pointers = new Map();
+    let layout;
+    let paths = [];
+    let rivers = [];
+    let bridges = [];
+    let plazas = [];
+    let buildings = [];
+    let collisions = [];
+    let coveredCrossings = new Set();
+    let zoom = 1;
+    let pan = { x: 0, y: 0 };
+    let previousPinch = null;
+    let dpr = 1;
+
+    function curve(curveDef, value) {
+      return curveDef.offset + curveDef.amplitude *
+        Math.sin(value * curveDef.frequency + curveDef.phase);
+    }
+
+    function findCurve(collection, id) {
+      const result = collection.find(item => item.id === id);
+      if (!result) throw new Error(`Kurva MapLayout tidak ditemukan: ${id}`);
+      return result;
+    }
+
+    function sampleCurve(route, from, to, step) {
+      const vertical = route.axis === "vertical";
+      const points = [];
+      for (let t = from; t < to; t += step) {
+        points.push(vertical
+          ? { x: curve(route, t), z: t }
+          : { x: t, z: curve(route, t) });
+      }
+      points.push(vertical
+        ? { x: curve(route, to), z: to }
+        : { x: to, z: curve(route, to) });
+      return points;
+    }
+
+    function addPath(id, kind, width, from, to) {
+      paths.push({ id, kind, width, points: [from, to] });
+    }
+
+    function makePaths() {
+      const half = layout.worldHalf;
+      paths = layout.highways.map(route => ({
+        id: route.id, kind: "highway", width: route.width,
+        points: sampleCurve(route, -half, half, 12)
+      }));
+      const ns = findCurve(layout.highways, "north-south");
+      const north = findCurve(layout.highways, "east-west-north");
+      const south = findCurve(layout.highways, "east-west-south");
+      for (const region of layout.regions) {
+        const x = region.cityX, z = region.cityZ;
+        const span = layout.cityStreetHalfSpan;
+        let start, end;
+        if (region.id === "paso" || region.id === "rio") {
+          start = { x: x - span, z };
+          end = { x: curve(ns, z), z };
+        } else if (region.id === "frontera" || region.id === "mesa") {
+          start = { x, z: z - span };
+          end = { x, z: curve(north, x) };
+        } else if (region.id === "bahia" || region.id === "canon") {
+          start = { x, z: z + span };
+          end = { x, z: curve(south, x) };
+        } else if (region.id === "costa" || region.id === "valle") {
+          start = { x, z: z + span };
+          end = { x, z: curve(north, x) };
+        } else {
+          start = { x, z: z - span };
+          end = { x, z: curve(south, x) };
+        }
+        paths.push({
+          id: `connector-${region.id}`, kind: "connector", width: 7.2,
+          points: [start, end]
+        });
+        makeTownStreets(region);
+      }
+      rivers = layout.rivers.map(route => ({
+        id: route.id, kind: "river", width: route.width,
+        points: sampleCurve(route, -half, half, 12)
+      }));
+    }
+
+    function makeTownStreets(region) {
+      const x = region.cityX, z = region.cityZ;
+      const span = layout.cityStreetHalfSpan;
+      const width = layout.cityStreetWidth;
+      const id = region.id;
+      addPath(`${id}-street-north`, "town", width,
+        { x: x - span, z: z + span }, { x: x + span, z: z + span });
+      addPath(`${id}-street-south`, "town", width,
+        { x: x - span, z: z - span }, { x: x + span, z: z - span });
+      addPath(`${id}-street-west`, "town", width,
+        { x: x - span, z: z - span }, { x: x - span, z: z + span });
+      addPath(`${id}-street-east`, "town", width,
+        { x: x + span, z: z - span }, { x: x + span, z: z + span });
+      for (const offset of [-68, -40, 40, 68]) {
+        addPath(`${id}-street-x-${offset}`, "town", width,
+          { x: x + offset, z: z - span },
+          { x: x + offset, z: z + span });
+        addPath(`${id}-street-z-${offset}`, "town", width,
+          { x: x - span, z: z + offset },
+          { x: x + span, z: z + offset });
+      }
+      const start = layout.plazaHalf + layout.safeMargin * 2 + width * 0.5;
+      for (const sign of [-1, 1]) {
+        addPath(`${id}-street-center-x-${sign}`, "town", width,
+          { x, z: z + sign * start },
+          { x, z: z + sign * span });
+        addPath(`${id}-street-center-z-${sign}`, "town", width,
+          { x: x + sign * start, z },
+          { x: x + sign * span, z });
+      }
+    }
+
+    function makeBridges() {
+      bridges = [];
+      const main = findCurve(layout.highways, "north-south");
+      for (const river of layout.rivers) {
+        let x = 0, z = 0;
+        for (let i = 0; i < 16; i++) {
+          z = curve(river, x);
+          x = curve(main, z);
+        }
+        bridges.push({
+          id: `bridge-${river.id}-main`, x, z,
+          width: main.width + 1.1, length: layout.bridgeLength
+        });
+      }
+      for (const region of layout.regions) {
+        const north = region.id === "frontera" || region.id === "mesa";
+        const south = region.id === "bahia" || region.id === "canon";
+        if (!north && !south) continue;
+        const river = findCurve(layout.rivers,
+          north ? "rio-norte" : "rio-sur");
+        const riverZ = curve(river, region.cityX);
+        const highwayZ = curve(findCurve(layout.highways,
+          north ? "east-west-north" : "east-west-south"), region.cityX);
+        const edgeZ = region.cityZ +
+          (north ? -layout.cityStreetHalfSpan : layout.cityStreetHalfSpan);
+        if (riverZ < Math.min(edgeZ, highwayZ) ||
+            riverZ > Math.max(edgeZ, highwayZ)) continue;
+        bridges.push({
+          id: `bridge-${region.id}`, x: region.cityX, z: riverZ,
+          width: 8.3, length: layout.bridgeLength
+        });
+      }
+    }
+
+    function rect(cx, cz, hx, hz, margin = 0) {
+      return { minX: cx - hx - margin, maxX: cx + hx + margin,
+        minZ: cz - hz - margin, maxZ: cz + hz + margin };
+    }
+
+    function intersects(a, b) {
+      return a.minX < b.maxX && a.maxX > b.minX &&
+        a.minZ < b.maxZ && a.maxZ > b.minZ;
+    }
+
+    function pathRects(path) {
+      const expand = path.width * 0.5 + layout.safeMargin;
+      const result = [];
+      for (let i = 1; i < path.points.length; i++) {
+        const a = path.points[i - 1], b = path.points[i];
+        result.push({
+          id: `${path.id}-${i}`,
+          bounds: rect((a.x + b.x) * 0.5, (a.z + b.z) * 0.5,
+            Math.abs(a.x - b.x) * 0.5 + expand,
+            Math.abs(a.z - b.z) * 0.5 + expand)
+        });
+      }
+      return result;
+    }
+
+    function makeCityObjects() {
+      plazas = layout.regions.map(region => ({
+        id: `plaza-${region.id}`, x: region.cityX, z: region.cityZ,
+        bounds: rect(region.cityX, region.cityZ, layout.plazaHalf,
+          layout.plazaHalf, layout.safeMargin)
+      }));
+      buildings = [];
+      for (const region of layout.regions) {
+        for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+          if (region.cityXSide && sx !== region.cityXSide) continue;
+          for (const ox of layout.houseOffsets) for (const oz of layout.houseOffsets) {
+            const x = region.cityX + sx * ox;
+            const z = region.cityZ + sz * oz;
+            buildings.push({
+              id: `town-building-${region.id}-${sx}-${sz}-${ox}-${oz}`,
+              x, z,
+              bounds: rect(x, z, layout.buildingHalfWidth,
+                layout.buildingHalfDepth, layout.safeMargin)
+            });
+          }
+        }
+      }
+    }
+
+    function detectCollisions() {
+      const reservations = [];
+      for (const path of paths) reservations.push(...pathRects(path));
+      for (const river of rivers) reservations.push(...pathRects(river));
+      for (const bridge of bridges)
+        reservations.push({
+          id: bridge.id,
+          bounds: rect(bridge.x, bridge.z, bridge.width * 0.5,
+            bridge.length * 0.5, layout.safeMargin)
+        });
+      for (const plaza of plazas)
+        reservations.push({ id: plaza.id, bounds: plaza.bounds });
+
+      collisions = [];
+      for (let i = 0; i < buildings.length; i++) {
+        const building = buildings[i];
+        for (const reserved of reservations) {
+          if (intersects(building.bounds, reserved.bounds))
+            collisions.push({ building: building.id, object: reserved.id });
+        }
+        for (let j = 0; j < i; j++)
+          if (intersects(building.bounds, buildings[j].bounds))
+            collisions.push({ building: building.id,
+              object: buildings[j].id });
+      }
+
+      coveredCrossings = new Set();
+      for (const road of paths) {
+        for (const roadRect of pathRects(road)) {
+          for (const river of rivers) {
+            for (const waterRect of pathRects(river)) {
+              if (!intersects(roadRect.bounds, waterRect.bounds)) continue;
+              const bridge = bridges.find(item =>
+                Math.abs((roadRect.bounds.minX + roadRect.bounds.maxX) / 2 - item.x) <
+                  item.width * 0.5 + river.width * 0.5 + layout.safeMargin &&
+                Math.abs((roadRect.bounds.minZ + roadRect.bounds.maxZ) / 2 - item.z) <
+                  item.length * 0.5 + river.width * 0.5 + layout.safeMargin);
+              if (bridge) coveredCrossings.add(bridge.id);
+              else collisions.push({
+                building: "—",
+                object: `${road.id} × ${river.id} (tanpa jembatan)`
+              });
+            }
+          }
+        }
+      }
+      summary.textContent = collisions.length === 0
+        ? `${buildings.length} tapak bangunan diperiksa · 0 benturan · ${coveredCrossings.size} penyeberangan sungai berjembatan.`
+        : `${collisions.length} benturan ditemukan · ${buildings.length} bangunan diperiksa.`;
+      summary.style.color = collisions.length === 0 ? "#9dd69d" : "#ff8d7e";
+      status.textContent = `${layout.regions.length} wilayah · ${buildings.length} bangunan · margin aman ${layout.safeMargin} m`;
+    }
+
+    function resize() {
+      const bounds = canvas.getBoundingClientRect();
+      dpr = Math.max(1, window.devicePixelRatio || 1);
+      canvas.width = Math.max(1, Math.round(bounds.width * dpr));
+      canvas.height = Math.max(1, Math.round(bounds.height * dpr));
+      draw();
+    }
+
+    function transformPoint(x, z) {
+      const base = Math.min(canvas.width, canvas.height) /
+        (layout.worldHalf * 2.25);
+      const scale = base * zoom;
+      return {
+        x: canvas.width * 0.5 + pan.x * dpr + x * scale,
+        y: canvas.height * 0.5 + pan.y * dpr - z * scale
+      };
+    }
+
+    function drawPath(path, color, width) {
+      if (!path.points.length) return;
+      ctx.beginPath();
+      path.points.forEach((point, index) => {
+        const screen = transformPoint(point.x, point.z);
+        if (index === 0) ctx.moveTo(screen.x, screen.y);
+        else ctx.lineTo(screen.x, screen.y);
+      });
+      const scale = Math.min(canvas.width, canvas.height) /
+        (layout.worldHalf * 2.25) * zoom;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(1, width * scale);
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.stroke();
+    }
+
+    function drawRect(cx, cz, hx, hz, fill, stroke) {
+      const a = transformPoint(cx - hx, cz + hz);
+      const b = transformPoint(cx + hx, cz - hz);
+      ctx.fillStyle = fill;
+      ctx.fillRect(a.x, a.y, b.x - a.x, b.y - a.y);
+      if (stroke) {
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = Math.max(1, dpr);
+        ctx.strokeRect(a.x, a.y, b.x - a.x, b.y - a.y);
+      }
+    }
+
+    function draw() {
+      if (!layout || !ctx) return;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = "#34463a";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      drawRect(0, 0, layout.worldHalf, layout.worldHalf,
+        "rgba(60,82,62,.42)", "#89937a");
+
+      for (const region of layout.regions) {
+        drawRect(region.centerX, region.centerZ, region.halfX, region.halfZ,
+          "rgba(190,171,111,.055)", "rgba(221,210,169,.36)");
+        const center = transformPoint(region.centerX, region.centerZ);
+        ctx.fillStyle = "rgba(240,233,207,.62)";
+        ctx.font = `600 ${Math.max(10, 12 * dpr)}px system-ui`;
+        ctx.textAlign = "center";
+        ctx.fillText(region.label, center.x, center.y);
+      }
+
+      for (const path of paths)
+        drawPath(path, path.kind === "highway" ? "#f2c66d" : "#c99553",
+          path.width);
+      for (const river of rivers) drawPath(river, "#55c9d6", river.width);
+      for (const bridge of bridges)
+        drawRect(bridge.x, bridge.z, bridge.width * 0.5,
+          bridge.length * 0.5, "#e5e3d5", "#8d978b");
+      for (const plaza of plazas)
+        drawRect(plaza.x, plaza.z, layout.plazaHalf, layout.plazaHalf,
+          "#aab18b", "#e0d7b0");
+      for (const building of buildings) {
+        const hasCollision = collisions.some(item =>
+          item.building === building.id);
+        drawRect(building.x, building.z, layout.buildingHalfWidth,
+          layout.buildingHalfDepth,
+          hasCollision ? "#ff5347" : "#c77f58",
+          hasCollision ? "#fff0eb" : "#f0d1a0");
+      }
+    }
+
+    function canvasPoint(event) {
+      const bounds = canvas.getBoundingClientRect();
+      return { x: event.clientX - bounds.left,
+        y: event.clientY - bounds.top };
+    }
+
+    function midpoint(a, b) {
+      return { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
+    }
+
+    function distance(a, b) {
+      return Math.hypot(a.x - b.x, a.y - b.y);
+    }
+
+    function worldAt(point, currentZoom = zoom, currentPan = pan) {
+      const base = Math.min(canvas.width, canvas.height) /
+        (layout.worldHalf * 2.25);
+      const scale = base * currentZoom;
+      return {
+        x: (point.x * dpr - canvas.width * 0.5 - currentPan.x * dpr) / scale,
+        z: -(point.y * dpr - canvas.height * 0.5 -
+          currentPan.y * dpr) / scale
+      };
+    }
+
+    canvas.addEventListener("pointerdown", event => {
+      canvas.setPointerCapture(event.pointerId);
+      pointers.set(event.pointerId, canvasPoint(event));
+      if (pointers.size === 2) {
+        const points = [...pointers.values()];
+        previousPinch = {
+          center: midpoint(points[0], points[1]),
+          distance: distance(points[0], points[1])
+        };
+      }
+    });
+
+    canvas.addEventListener("pointermove", event => {
+      if (!pointers.has(event.pointerId)) return;
+      const previous = pointers.get(event.pointerId);
+      const current = canvasPoint(event);
+      pointers.set(event.pointerId, current);
+      if (pointers.size === 1) {
+        pan.x += current.x - previous.x;
+        pan.y += current.y - previous.y;
+      } else if (pointers.size >= 2) {
+        const points = [...pointers.values()];
+        const center = midpoint(points[0], points[1]);
+        const nextDistance = distance(points[0], points[1]);
+        if (previousPinch && previousPinch.distance > 0) {
+          const anchor = worldAt(previousPinch.center);
+          zoom = Math.max(0.65, Math.min(8,
+            zoom * nextDistance / previousPinch.distance));
+          const base = Math.min(canvas.width, canvas.height) /
+            (layout.worldHalf * 2.25);
+          const scale = base * zoom;
+          pan.x = (center.x * dpr - canvas.width * 0.5 -
+            anchor.x * scale) / dpr;
+          pan.y = (center.y * dpr - canvas.height * 0.5 +
+            anchor.z * scale) / dpr;
+        }
+        previousPinch = { center, distance: nextDistance };
+      }
+      draw();
+    });
+
+    function releasePointer(event) {
+      pointers.delete(event.pointerId);
+      previousPinch = null;
+    }
+    canvas.addEventListener("pointerup", releasePointer);
+    canvas.addEventListener("pointercancel", releasePointer);
+    canvas.addEventListener("wheel", event => {
+      event.preventDefault();
+      const anchorPoint = canvasPoint(event);
+      const anchor = worldAt(anchorPoint);
+      zoom = Math.max(0.65, Math.min(8,
+        zoom * (event.deltaY < 0 ? 1.12 : 1 / 1.12)));
+      const base = Math.min(canvas.width, canvas.height) /
+        (layout.worldHalf * 2.25);
+      const scale = base * zoom;
+      pan.x = (anchorPoint.x * dpr - canvas.width * 0.5 -
+        anchor.x * scale) / dpr;
+      pan.y = (anchorPoint.y * dpr - canvas.height * 0.5 +
+        anchor.z * scale) / dpr;
+      draw();
+    }, { passive: false });
+    document.getElementById("reset-view").addEventListener("click", () => {
+      zoom = 1;
+      pan = { x: 0, y: 0 };
+      draw();
+    });
+    window.addEventListener("resize", resize);
+
+    fetch("./Assets/_Project/Resources/MapLayout.json")
+      .then(response => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return response.json();
+      })
+      .then(data => {
+        if (data.version !== 1 || data.regions.length !== 10)
+          throw new Error("Skema MapLayout.json tidak valid.");
+        layout = data;
+        makePaths();
+        makeBridges();
+        makeCityObjects();
+        detectCollisions();
+        resize();
+      })
+      .catch(error => {
+        status.textContent = "MapLayout.json gagal dimuat.";
+        summary.textContent = `${error.message} · Jalankan repo lewat server HTTP.`;
+        summary.style.color = "#ff8d7e";
+      });
+  </script>
+</body>
+</html>
